@@ -37,10 +37,12 @@ export async function startApplication() {
         const url = new URL(request.url);
         if (isOAuthEndpoint(url.pathname)) return handleOAuthRequest(request);
 
-        const authFailure = await authorizeHttpRequest(request, url.pathname === config.httpPath);
-        if (authFailure) return authFailure;
+        const authorization = await authorizeHttpRequest(request, url.pathname === config.httpPath);
+        if (authorization.failure) return authorization.failure;
 
-        if (url.pathname === config.httpPath) return handleMcpHttpRequest(request);
+        if (url.pathname === config.httpPath) {
+          return handleMcpHttpRequest(request, authorization.oauthClientId);
+        }
 
         if (url.pathname === "/api/terminal/socket" && request.method === "GET") {
           const terminalId = url.searchParams.get("id");

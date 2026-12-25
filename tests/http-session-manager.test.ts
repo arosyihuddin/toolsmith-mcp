@@ -7,11 +7,12 @@ import {
   type ManagedHttpSession,
 } from "../src/app/http-session-manager.js";
 
-function makeSession(): ManagedHttpSession {
+function makeSession(oauthClientId?: string): ManagedHttpSession {
   return {
     sessionId: "",
+    ...(oauthClientId ? { oauthClientId } : {}),
     server: {} as McpServer,
-    transport: {} as WebStandardStreamableHTTPServerTransport,
+    transport: { close: async () => undefined } as unknown as WebStandardStreamableHTTPServerTransport,
     lastActivityAt: 0,
     inFlightRequests: 0,
     activeStreams: 0,
@@ -23,6 +24,7 @@ function makeManager(options: {
   now?: () => number;
   getActiveToolCalls?: () => number;
   onDispose?: (session: ManagedHttpSession, reason: string) => void | Promise<void>;
+  onCloseStreams?: (session: ManagedHttpSession, reason: string) => void | Promise<void>;
   idleTimeoutMs?: number;
 } = {}) {
   const disposed: Array<{ session: ManagedHttpSession; reason: string }> = [];
@@ -34,6 +36,9 @@ function makeManager(options: {
     getActiveToolCalls: options.getActiveToolCalls
       ? () => options.getActiveToolCalls!()
       : undefined,
+    closeStreams: async (session, reason) => {
+      await options.onCloseStreams?.(session, reason);
+    },
     disposeSession: async (session, reason) => {
       disposed.push({ session, reason });
       await options.onDispose?.(session, reason);
@@ -194,6 +199,112 @@ describe("HttpSessionManager", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(disposed).toHaveLength(1);
+  });
+
+
+  it("replaces only the previous session for the same OAuth client", async () => {
+    const closed: string[] = [];
+    const { manager, disposed } = makeManager({
+      onCloseStreams: (session, reason) => {
+        closed.push(`${session.sessionId}:${reason}`);
+      },
+    });
+    const first = makeSession("connector-a");
+    const other = makeSession("connector-b");
+    const replacement = makeSession("connector-a");
+
+    manager.add("a-old", first);
+    manager.add("b-stable", other);
+    manager.add("a-new", replacement);
+    await Promise.resolve();
+    await manager.sweep();
+
+    expect(manager.get("a-old")).toBeUndefined();
+    expect(manager.get("a-new")).toBe(replacement);
+    expect(manager.get("b-stable")).toBe(other);
+    expect(first.closing).toBe(true);
+    expect(other.closing).toBe(false);
+    expect(closed).toEqual(["a-old:oauth_session_replaced"]);
+    expect(disposed).toHaveLength(1);
+    expect(disposed[0]?.session).toBe(first);
+    expect(disposed[0]?.reason).toBe("oauth_session_replaced");
+  });
+
+  it("waits for active requests and tool calls before disposing a replaced session", async () => {
+    let activeToolCalls = 1;
+    const { manager, disposed } = makeManager({
+      getActiveToolCalls: () => activeToolCalls,
+    });
+    const previous = makeSession("connector-a");
+    manager.add("old", previous);
+    const request = manager.beginRequest("old", "connector-a")!;
+
+    manager.add("new", makeSession("connector-a"));
+    await Promise.resolve();
+    expect(previous.closing).toBe(true);
+    expect(disposed).toHaveLength(0);
+
+    request.release();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(disposed).toHaveLength(0);
+
+    activeToolCalls = 0;
+    await manager.sweep();
+    expect(disposed).toHaveLength(1);
+  });
+
+  it("does not allow a different OAuth client to reuse another client's session", () => {
+    const { manager } = makeManager();
+    manager.add("client-a-session", makeSession("connector-a"));
+
+    expect(manager.beginRequest("client-a-session", "connector-b")).toBeUndefined();
+    expect(manager.beginRequest("client-a-session", "connector-a")).toBeDefined();
+  });
+
+  it("keeps the last successfully registered session when initializations complete concurrently", async () => {
+    const { manager } = makeManager();
+    const first = makeSession("connector-a");
+    const second = makeSession("connector-a");
+
+    await Promise.all([
+      Promise.resolve().then(() => manager.add("concurrent-1", first)),
+      Promise.resolve().then(() => manager.add("concurrent-2", second)),
+    ]);
+
+    expect(manager.get("concurrent-1")).toBeUndefined();
+    expect(manager.get("concurrent-2")).toBe(second);
+    expect(first.closing).toBe(true);
+  });
+
+  it("closes the previous SSE stream during replacement and waits for stream cleanup", async () => {
+    let sourceController!: ReadableStreamDefaultController<Uint8Array>;
+    const { manager, disposed } = makeManager({
+      onCloseStreams: () => {
+        sourceController.close();
+      },
+    });
+    const previous = makeSession("connector-a");
+    manager.add("sse-old", previous);
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        sourceController = controller;
+        controller.enqueue(new Uint8Array([1]));
+      },
+    });
+    const response = manager.trackResponse(previous, new Response(source));
+    const reader = response.body!.getReader();
+    await reader.read();
+    expect(previous.activeStreams).toBe(1);
+
+    manager.add("sse-new", makeSession("connector-a"));
+    await reader.read();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(previous.activeStreams).toBe(0);
+    expect(disposed).toHaveLength(1);
+    expect(disposed[0]?.session).toBe(previous);
   });
 
   it("disposes a session only once when close events race", async () => {

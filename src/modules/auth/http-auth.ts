@@ -4,7 +4,12 @@ import { resolvePublicOrigin } from "./public-origin";
 
 
 /** Protect HTTP endpoints with the internal Bearer token; MCP also accepts OAuth access tokens. */
-export async function authorizeHttpRequest(request: Request, allowOAuth = false): Promise<Response | null> {
+export interface HttpAuthorizationResult {
+  failure: Response | null;
+  oauthClientId?: string;
+}
+
+export async function authorizeHttpRequest(request: Request, allowOAuth = false): Promise<HttpAuthorizationResult> {
   const resourcePath = process.env.MCP_HTTP_PATH ?? "/mcp";
   const publicOrigin = resolvePublicOrigin(request);
   const metadataUrl = publicOrigin
@@ -16,13 +21,13 @@ export async function authorizeHttpRequest(request: Request, allowOAuth = false)
   const supplied = match?.[1]?.trim() ?? "";
   if (allowOAuth && supplied) {
     const verified = await verifyOAuthAccessToken(supplied, request);
-    if (verified && verified.scopes.includes("mcp:tools")) return null;
+    if (verified && verified.scopes.includes("mcp:tools")) return { failure: null, oauthClientId: verified.clientId };
   }
   const token = process.env.TOOLSMITH_API_TOKEN?.trim() ?? "";
-  if (!token && allowOAuth) return Response.json({ error: "Unauthorized" }, { status: 401, headers });
-  if (!token) return Response.json({ error: "HTTP API is disabled: TOOLSMITH_API_TOKEN is not configured." }, { status: 503, headers });
-  if (!supplied) return Response.json({ error: "Unauthorized" }, { status: 401, headers });
+  if (!token && allowOAuth) return { failure: Response.json({ error: "Unauthorized" }, { status: 401, headers }) };
+  if (!token) return { failure: Response.json({ error: "HTTP API is disabled: TOOLSMITH_API_TOKEN is not configured." }, { status: 503, headers }) };
+  if (!supplied) return { failure: Response.json({ error: "Unauthorized" }, { status: 401, headers }) };
   const expectedBytes = Buffer.from(token), suppliedBytes = Buffer.from(supplied);
-  if (expectedBytes.length !== suppliedBytes.length || !timingSafeEqual(expectedBytes, suppliedBytes)) return Response.json({ error: "Unauthorized" }, { status: 401, headers });
-  return null;
+  if (expectedBytes.length !== suppliedBytes.length || !timingSafeEqual(expectedBytes, suppliedBytes)) return { failure: Response.json({ error: "Unauthorized" }, { status: 401, headers }) };
+  return { failure: null };
 }

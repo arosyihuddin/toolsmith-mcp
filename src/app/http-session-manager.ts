@@ -6,6 +6,7 @@ export const DEFAULT_SESSION_SWEEP_INTERVAL_MS = 60 * 1_000;
 
 export interface ManagedHttpSession {
   sessionId: string;
+  oauthClientId?: string;
   server: McpServer;
   transport: WebStandardStreamableHTTPServerTransport;
   lastActivityAt: number;
@@ -19,6 +20,7 @@ export interface ManagedHttpSession {
 export interface HttpSessionManagerOptions {
   disposeSession: (session: ManagedHttpSession, reason: string) => Promise<void>;
   getActiveToolCalls?: (server: McpServer) => number;
+  closeStreams?: (session: ManagedHttpSession, reason: string) => Promise<void>;
   idleTimeoutMs?: number;
   sweepIntervalMs?: number;
   now?: () => number;
@@ -31,6 +33,8 @@ export class HttpSessionManager {
   private readonly closingSessions = new Set<ManagedHttpSession>();
   private readonly disposeSession: HttpSessionManagerOptions["disposeSession"];
   private readonly getActiveToolCalls: NonNullable<HttpSessionManagerOptions["getActiveToolCalls"]>;
+  private readonly closeStreams: NonNullable<HttpSessionManagerOptions["closeStreams"]>;
+  private readonly sessionsByOAuthClient = new Map<string, string>();
   private readonly idleTimeoutMs: number;
   private readonly sweepIntervalMs: number;
   private readonly now: () => number;
@@ -40,6 +44,7 @@ export class HttpSessionManager {
   constructor(options: HttpSessionManagerOptions) {
     this.disposeSession = options.disposeSession;
     this.getActiveToolCalls = options.getActiveToolCalls ?? (() => 0);
+    this.closeStreams = options.closeStreams ?? (async (session) => session.transport.close());
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_SESSION_IDLE_TIMEOUT_MS;
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SESSION_SWEEP_INTERVAL_MS;
     this.now = options.now ?? Date.now;
@@ -53,11 +58,23 @@ export class HttpSessionManager {
     }, this.sweepIntervalMs);
   }
 
+  /** Register a fully initialized session and atomically supersede its OAuth client's prior session. */
   add(sessionId: string, session: ManagedHttpSession): void {
     if (session.closing) return;
     session.sessionId = sessionId;
     session.lastActivityAt = this.now();
+
+    const previousSessionId = session.oauthClientId
+      ? this.sessionsByOAuthClient.get(session.oauthClientId)
+      : undefined;
     this.sessions.set(sessionId, session);
+    if (session.oauthClientId) this.sessionsByOAuthClient.set(session.oauthClientId, sessionId);
+
+    if (previousSessionId && previousSessionId !== sessionId) {
+      const previous = this.sessions.get(previousSessionId);
+      if (previous) this.markClosing(previousSessionId, previous, "oauth_session_replaced");
+    }
+
     if (this.autoStart) this.start();
   }
 
@@ -66,9 +83,12 @@ export class HttpSessionManager {
     return session && !session.closing ? session : undefined;
   }
 
-  beginRequest(sessionId: string): { session: ManagedHttpSession; release: () => void } | undefined {
+  beginRequest(
+    sessionId: string,
+    oauthClientId?: string,
+  ): { session: ManagedHttpSession; release: () => void } | undefined {
     const session = this.get(sessionId);
-    if (!session) return undefined;
+    if (!session || session.oauthClientId !== oauthClientId) return undefined;
 
     session.lastActivityAt = this.now();
     session.inFlightRequests += 1;
@@ -171,7 +191,21 @@ export class HttpSessionManager {
     session.closing = true;
     session.closeReason = reason;
     this.sessions.delete(sessionId);
+    if (
+      session.oauthClientId &&
+      this.sessionsByOAuthClient.get(session.oauthClientId) === sessionId
+    ) {
+      this.sessionsByOAuthClient.delete(session.oauthClientId);
+    }
     this.closingSessions.add(session);
+
+    // Superseding ends the standalone SSE stream, but leaves the transport alive
+    // until active requests and tool handlers have drained.
+    if (reason === "oauth_session_replaced") {
+      void this.closeStreams(session, reason).catch(() => undefined).finally(() => {
+        void this.drainClosingSessions();
+      });
+    }
   }
 
   private canDispose(session: ManagedHttpSession): boolean {

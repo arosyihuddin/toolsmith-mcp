@@ -31,6 +31,16 @@ async function disposeHttpSession(session: ManagedHttpSession, reason: string): 
 const sessions = new HttpSessionManager({
   idleTimeoutMs: DEFAULT_SESSION_IDLE_TIMEOUT_MS,
   getActiveToolCalls: getActiveToolCallCount,
+  closeStreams: async (session, reason) => {
+    try {
+      // End the long-lived standalone SSE stream without interrupting requests
+      // or tool calls already running on the previous session.
+      session.transport.closeStandaloneSSEStream();
+    } catch (error) {
+      logger.warn({ error, sessionId: session.sessionId, reason }, "MCP SSE close during session replacement failed");
+      throw error;
+    }
+  },
   disposeSession: disposeHttpSession,
 });
 
@@ -64,7 +74,7 @@ async function disposeUninitializedServer(
   }
 }
 
-export async function handleMcpHttpRequest(request: Request): Promise<Response> {
+export async function handleMcpHttpRequest(request: Request, oauthClientId?: string): Promise<Response> {
   const sessionId = request.headers.get("mcp-session-id");
 
   const startedAt = performance.now();
@@ -75,6 +85,7 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
     protocolVersion: request.headers.get("mcp-protocol-version"),
     clientInfo: request.headers.get("user-agent"),
     origin: request.headers.get("origin"),
+    oauthClientId: oauthClientId ?? null,
   };
   logger.info(
     { event: "mcp_http_request", ...requestLog },
@@ -96,7 +107,7 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
   };
 
   if (sessionId) {
-    const requestHandle = sessions.beginRequest(sessionId);
+    const requestHandle = sessions.beginRequest(sessionId, oauthClientId);
     if (!requestHandle) return logResponse(unknownSessionResponse());
 
     try {
@@ -128,6 +139,7 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
   let transportClosed = false;
   const session: ManagedHttpSession = {
     sessionId: "",
+    ...(oauthClientId ? { oauthClientId } : {}),
     server,
     transport: undefined as unknown as WebStandardStreamableHTTPServerTransport,
     lastActivityAt: Date.now(),
@@ -139,17 +151,10 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: () => crypto.randomUUID(),
     onsessioninitialized: (id) => {
+      // The SDK invokes this before handleRequest() has finished producing the
+      // initialize response. Defer registration/replacement until that response
+      // is ready so a concurrent initialize cannot kill a not-yet-delivered session.
       sessionIdForCleanup = id;
-      sessions.add(id, session);
-      logger.info(
-        {
-          event: "mcp_session_initialized",
-          ...requestLog,
-          createdSessionId: id,
-          activeSessions: sessions.size,
-        },
-        "MCP session initialized",
-      );
     },
     onsessionclosed: (id) => {
       logger.info(
@@ -177,6 +182,16 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
 
     if (sessionIdForCleanup) {
       if (!transportClosed) {
+        sessions.add(sessionIdForCleanup, session);
+        logger.info(
+          {
+            event: "mcp_session_initialized",
+            ...requestLog,
+            createdSessionId: sessionIdForCleanup,
+            activeSessions: sessions.size,
+          },
+          "MCP session initialized",
+        );
         return logResponse(sessions.trackResponse(session, response), sessionIdForCleanup);
       }
       // The transport-close callback has already transferred disposal to the manager.

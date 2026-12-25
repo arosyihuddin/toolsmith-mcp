@@ -26,10 +26,12 @@ function makeManager(options: {
   onDispose?: (session: ManagedHttpSession, reason: string) => void | Promise<void>;
   onCloseStreams?: (session: ManagedHttpSession, reason: string) => void | Promise<void>;
   idleTimeoutMs?: number;
+  replacementGraceMs?: number;
 } = {}) {
   const disposed: Array<{ session: ManagedHttpSession; reason: string }> = [];
   const manager = new HttpSessionManager({
     idleTimeoutMs: options.idleTimeoutMs ?? 1_000,
+    replacementGraceMs: options.replacementGraceMs ?? 0,
     sweepIntervalMs: 10_000,
     autoStart: false,
     now: options.now,
@@ -241,6 +243,7 @@ describe("HttpSessionManager", () => {
 
     manager.add("new", makeSession("connector-a"));
     await Promise.resolve();
+    await Promise.resolve();
     expect(previous.closing).toBe(true);
     expect(disposed).toHaveLength(0);
 
@@ -305,6 +308,114 @@ describe("HttpSessionManager", () => {
     expect(previous.activeStreams).toBe(0);
     expect(disposed).toHaveLength(1);
     expect(disposed[0]?.session).toBe(previous);
+  });
+
+  it("keeps replaced sessions requestable during the concurrent-initialization handover window", async () => {
+    const closed: string[] = [];
+    const { manager, disposed } = makeManager({
+      replacementGraceMs: 30,
+      onCloseStreams: (session) => { closed.push(session.sessionId); },
+    });
+    const first = makeSession("connector-a");
+    const second = makeSession("connector-a");
+    const third = makeSession("connector-a");
+
+    await Promise.all([
+      Promise.resolve().then(() => manager.add("init-1", first)),
+      Promise.resolve().then(() => manager.add("init-2", second)),
+      Promise.resolve().then(() => manager.add("init-3", third)),
+    ]);
+
+    expect(manager.size).toBe(1);
+    expect(manager.get("init-3")).toBe(third);
+    expect(manager.get("init-1")).toBe(first);
+    expect(manager.get("init-2")).toBe(second);
+    expect(first.closing).toBe(false);
+    expect(second.closing).toBe(false);
+
+    // Delayed requests belonging to earlier successful initialize responses
+    // must still be accepted while the connector fans out parallel calls.
+    const firstRequest = manager.beginRequest("init-1", "connector-a");
+    const secondRequest = manager.beginRequest("init-2", "connector-a");
+    expect(firstRequest).toBeDefined();
+    expect(secondRequest).toBeDefined();
+    firstRequest!.release();
+    secondRequest!.release();
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await Promise.resolve();
+
+    expect(manager.get("init-1")).toBeUndefined();
+    expect(manager.get("init-2")).toBeUndefined();
+    expect(manager.get("init-3")).toBe(third);
+    expect(closed.sort()).toEqual(["init-1", "init-2"]);
+    expect(disposed.map((entry) => entry.session.sessionId).sort()).toEqual(["init-1", "init-2"]);
+  });
+
+  it("extends the handover window while delayed requests keep arriving on a superseded session", async () => {
+    const { manager, disposed } = makeManager({ replacementGraceMs: 35 });
+    const previous = makeSession("connector-a");
+    manager.add("delayed-old", previous);
+    manager.add("delayed-new", makeSession("connector-a"));
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const delayedRequest = manager.beginRequest("delayed-old", "connector-a");
+    expect(delayedRequest).toBeDefined();
+    expect(previous.closing).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(manager.get("delayed-old")).toBe(previous);
+    expect(disposed).toHaveLength(0);
+
+    delayedRequest!.release();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(manager.get("delayed-old")).toBeUndefined();
+    expect(disposed).toHaveLength(1);
+  });
+
+  it("does not dispose replaced sessions until concurrent tool calls have drained", async () => {
+    let activeToolCalls = 3;
+    const { manager, disposed } = makeManager({
+      replacementGraceMs: 20,
+      getActiveToolCalls: () => activeToolCalls,
+    });
+    const previous = makeSession("connector-a");
+    manager.add("parallel-old", previous);
+
+    const requests = [1, 2, 3].map(() => manager.beginRequest("parallel-old", "connector-a")!);
+    expect(requests.every(Boolean)).toBe(true);
+    manager.add("parallel-new", makeSession("connector-a"));
+
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    expect(previous.closing).toBe(true);
+    expect(disposed).toHaveLength(0);
+
+    // The old session rejects additional requests after the grace boundary,
+    // but already-running tool calls retain their server until completion.
+    expect(manager.beginRequest("parallel-old", "connector-a")).toBeUndefined();
+    activeToolCalls = 0;
+    for (const request of requests) request.release();
+    await manager.sweep();
+
+    expect(disposed).toHaveLength(1);
+    expect(disposed[0]?.session).toBe(previous);
+    expect(disposed[0]?.reason).toBe("oauth_session_replaced");
+  });
+
+  it("keeps concurrent OAuth clients independent while either client is handing over sessions", async () => {
+    const { manager } = makeManager({ replacementGraceMs: 25 });
+    const aOld = makeSession("connector-a");
+    const aNew = makeSession("connector-a");
+    const b = makeSession("connector-b");
+    manager.add("a-old-grace", aOld);
+    manager.add("b-current", b);
+    manager.add("a-new-current", aNew);
+
+    expect(manager.size).toBe(2);
+    expect(manager.beginRequest("a-old-grace", "connector-a")).toBeDefined();
+    expect(manager.beginRequest("a-new-current", "connector-a")).toBeDefined();
+    expect(manager.beginRequest("b-current", "connector-b")).toBeDefined();
+    expect(manager.beginRequest("b-current", "connector-a")).toBeUndefined();
   });
 
   it("disposes a session only once when close events race", async () => {

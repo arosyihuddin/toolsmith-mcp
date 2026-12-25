@@ -13,6 +13,10 @@ export interface ManagedHttpSession {
   inFlightRequests: number;
   activeStreams: number;
   closing: boolean;
+  /** A newer session is current, but this session remains requestable during handover. */
+  superseded?: boolean;
+  retirementStarted?: boolean;
+  retirementTimer?: ReturnType<typeof setTimeout>;
   closeReason?: string;
   disposalPromise?: Promise<void>;
 }
@@ -22,6 +26,8 @@ export interface HttpSessionManagerOptions {
   getActiveToolCalls?: (server: McpServer) => number;
   closeStreams?: (session: ManagedHttpSession, reason: string) => Promise<void>;
   idleTimeoutMs?: number;
+  /** Grace period for requests that were dispatched using a just-replaced session. */
+  replacementGraceMs?: number;
   sweepIntervalMs?: number;
   now?: () => number;
   autoStart?: boolean;
@@ -36,6 +42,7 @@ export class HttpSessionManager {
   private readonly closeStreams: NonNullable<HttpSessionManagerOptions["closeStreams"]>;
   private readonly sessionsByOAuthClient = new Map<string, string>();
   private readonly idleTimeoutMs: number;
+  private readonly replacementGraceMs: number;
   private readonly sweepIntervalMs: number;
   private readonly now: () => number;
   private readonly autoStart: boolean;
@@ -46,6 +53,7 @@ export class HttpSessionManager {
     this.getActiveToolCalls = options.getActiveToolCalls ?? (() => 0);
     this.closeStreams = options.closeStreams ?? (async (session) => session.transport.close());
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_SESSION_IDLE_TIMEOUT_MS;
+    this.replacementGraceMs = options.replacementGraceMs ?? 5_000;
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SESSION_SWEEP_INTERVAL_MS;
     this.now = options.now ?? Date.now;
     this.autoStart = options.autoStart ?? true;
@@ -72,7 +80,7 @@ export class HttpSessionManager {
 
     if (previousSessionId && previousSessionId !== sessionId) {
       const previous = this.sessions.get(previousSessionId);
-      if (previous) this.markClosing(previousSessionId, previous, "oauth_session_replaced");
+      if (previous) this.markSuperseded(previous);
     }
 
     if (this.autoStart) this.start();
@@ -90,7 +98,9 @@ export class HttpSessionManager {
     const session = this.get(sessionId);
     if (!session || session.oauthClientId !== oauthClientId) return undefined;
 
+    if (session.retirementStarted) return undefined;
     session.lastActivityAt = this.now();
+    if (session.superseded) this.scheduleSupersededRetirement(session);
     session.inFlightRequests += 1;
     let released = false;
 
@@ -182,12 +192,65 @@ export class HttpSessionManager {
     await Promise.allSettled(pending);
   }
 
+  /** Number of current sessions; superseded sessions are temporary handover leases. */
   get size(): number {
-    return this.sessions.size;
+    let current = 0;
+    for (const session of this.sessions.values()) {
+      if (!session.superseded && !session.closing) current += 1;
+    }
+    return current;
+  }
+
+  /**
+   * Keep a replaced session routable briefly. Connectors can dispatch tool calls
+   * immediately after initialize responses, and parallel initializations may
+   * still be using earlier session IDs when a newer initialize completes.
+   */
+  private markSuperseded(session: ManagedHttpSession): void {
+    if (session.closing || session.superseded) return;
+    session.superseded = true;
+    session.closeReason = "oauth_session_replaced";
+    this.scheduleSupersededRetirement(session);
+  }
+
+  private scheduleSupersededRetirement(session: ManagedHttpSession): void {
+    if (session.closing || session.retirementStarted) return;
+    if (session.retirementTimer) clearTimeout(session.retirementTimer);
+
+    if (this.replacementGraceMs <= 0) {
+      session.retirementTimer = undefined;
+      void this.retireSupersededSession(session);
+      return;
+    }
+
+    session.retirementTimer = setTimeout(() => {
+      session.retirementTimer = undefined;
+      void this.retireSupersededSession(session);
+    }, this.replacementGraceMs);
+  }
+
+  private async retireSupersededSession(session: ManagedHttpSession): Promise<void> {
+    if (session.closing || !session.superseded || session.retirementStarted) return;
+    session.retirementStarted = true;
+
+    // Let in-flight connector handshakes/tool requests use the old session
+    // during the grace period. Only then close its standalone SSE channel.
+    try {
+      await this.closeStreams(session, "oauth_session_replaced");
+    } catch {
+      // Disposal must still proceed if the SSE close hook fails.
+    }
+
+    if (!session.closing) {
+      this.markClosing(session.sessionId, session, "oauth_session_replaced");
+    }
+    await this.drainClosingSessions();
   }
 
   private markClosing(sessionId: string, session: ManagedHttpSession, reason: string): void {
     if (session.closing) return;
+    if (session.retirementTimer) clearTimeout(session.retirementTimer);
+    session.retirementTimer = undefined;
     session.closing = true;
     session.closeReason = reason;
     this.sessions.delete(sessionId);
@@ -198,14 +261,6 @@ export class HttpSessionManager {
       this.sessionsByOAuthClient.delete(session.oauthClientId);
     }
     this.closingSessions.add(session);
-
-    // Superseding ends the standalone SSE stream, but leaves the transport alive
-    // until active requests and tool handlers have drained.
-    if (reason === "oauth_session_replaced") {
-      void this.closeStreams(session, reason).catch(() => undefined).finally(() => {
-        void this.drainClosingSessions();
-      });
-    }
   }
 
   private canDispose(session: ManagedHttpSession): boolean {

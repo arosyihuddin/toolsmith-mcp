@@ -23,10 +23,16 @@ import { errorMessage, errorResult } from "./shared.js";
 import { registerExposedTool } from "./register.js";
 
 const registeredByServer = new WeakMap<McpServer, Set<string>>();
-let liveServer: McpServer | null = null;
+const liveServers = new Set<McpServer>();
 
 export function getLiveServer(): McpServer | null {
-  return liveServer;
+  let latest: McpServer | null = null;
+  for (const server of liveServers) latest = server;
+  return latest;
+}
+
+export function disposeLiveServer(server: McpServer): void {
+  liveServers.delete(server);
 }
 
 function registeredNames(server: McpServer): Set<string> {
@@ -110,7 +116,7 @@ export async function registerServerTools(server: McpServer, serverId: string): 
  * tools of every enabled upstream server that connects.
  */
 export async function registerUpstreamTools(server: McpServer): Promise<void> {
-  liveServer = server;
+  liveServers.add(server);
   const { connected } = await upstreamManager.connectEnabled();
   for (const serverId of connected) {
     const connection = upstreamManager.getConnection(serverId);

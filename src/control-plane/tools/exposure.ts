@@ -10,6 +10,11 @@ export function subscribeToolExposure(callback: (name: string, exposed: boolean)
   return () => subscriptions.delete(callback);
 }
 
+/** Number of live server listeners; useful for lifecycle diagnostics and regression tests. */
+export function getToolExposureSubscriberCount(): number {
+  return subscriptions.size;
+}
+
 export function notifyToolExposure(name: string, exposed: boolean) {
   for (const callback of subscriptions) callback(name, exposed);
 }

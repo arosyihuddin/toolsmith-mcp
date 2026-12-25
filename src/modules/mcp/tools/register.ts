@@ -10,20 +10,44 @@ import { getApprovalDecisionMessage, requestApproval } from "../../approval";
 import { isRootCommandWhitelisted } from "../../../control-plane/root-commands";
 import { errorResult } from "./shared";
 import { registerToolInputSchema } from "../../../control-plane/tools/input-schema";
-const handles = new WeakMap<McpServer, Map<string, RegisteredTool>>();
-const subscribedServers = new WeakSet<McpServer>();
+interface ServerRegistrationState {
+  handles: Map<string, RegisteredTool>;
+  unsubscribe: () => void;
+  activeToolCalls: number;
+}
 
-function ensureServerSubscription(server: McpServer) {
-  if (subscribedServers.has(server)) return;
-  subscribedServers.add(server);
-  const serverHandles = new Map<string, RegisteredTool>();
-  handles.set(server, serverHandles);
-  subscribeToolExposure((name, exposed) => {
-    const tool = serverHandles.get(name);
+const serverStates = new WeakMap<McpServer, ServerRegistrationState>();
+
+function ensureServerSubscription(server: McpServer): ServerRegistrationState {
+  const existing = serverStates.get(server);
+  if (existing) return existing;
+
+  const state: ServerRegistrationState = {
+    handles: new Map<string, RegisteredTool>(),
+    unsubscribe: () => {},
+    activeToolCalls: 0,
+  };
+  state.unsubscribe = subscribeToolExposure((name, exposed) => {
+    const tool = state.handles.get(name);
     if (!tool) return;
     if (exposed) tool.update({ name, enabled: true });
     else tool.update({ name: null, enabled: false });
   });
+  serverStates.set(server, state);
+  return state;
+}
+
+/** Release the global exposure subscription owned by a server. */
+export function disposeRegisteredTools(server: McpServer): void {
+  const state = serverStates.get(server);
+  if (!state) return;
+  state.unsubscribe();
+  state.handles.clear();
+  serverStates.delete(server);
+}
+
+export function getActiveToolCallCount(server: McpServer): number {
+  return serverStates.get(server)?.activeToolCalls ?? 0;
 }
 
 type ToolDefinition<OutputArgs extends ZodRawShapeCompat | AnySchema, InputArgs extends undefined | ZodRawShapeCompat | AnySchema> = {
@@ -41,7 +65,7 @@ export function registerExposedTool<OutputArgs extends ZodRawShapeCompat | AnySc
   definition: ToolDefinition<OutputArgs, InputArgs>,
   handler: ToolCallback<InputArgs>,
 ): RegisteredTool {
-  ensureServerSubscription(server);
+  const serverState = ensureServerSubscription(server);
   ensureToolConfig(name);
   registerToolInputSchema(name, definition.inputSchema);
   type GenericExtra = Parameters<ToolCallback<ZodRawShapeCompat>>[1];
@@ -55,6 +79,7 @@ export function registerExposedTool<OutputArgs extends ZodRawShapeCompat | AnySc
     let serializedArgs = "{}";
     try { serializedArgs = JSON.stringify(args); } catch { serializedArgs = String(args); }
     let logId: string | undefined;
+    serverState.activeToolCalls += 1;
     try {
       const log = recordToolCallLog({
         timestamp: new Date().toISOString(),
@@ -127,10 +152,12 @@ export function registerExposedTool<OutputArgs extends ZodRawShapeCompat | AnySc
         error: message,
       });
       throw error;
+    } finally {
+      serverState.activeToolCalls = Math.max(0, serverState.activeToolCalls - 1);
     }
   };
   const tool = server.registerTool(name, definition, wrappedHandler as unknown as ToolCallback<InputArgs>);
-  handles.get(server)!.set(name, tool);
+  serverState.handles.set(name, tool);
   if (!isToolExposed(name)) tool.update({ name: null, enabled: false });
   return tool;
 }

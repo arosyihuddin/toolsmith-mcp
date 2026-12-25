@@ -1,18 +1,70 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createServer } from "../modules/mcp/server";
+import { disposeRegisteredTools, getActiveToolCallCount } from "../modules/mcp/tools/register.js";
+import { disposeLiveServer } from "../modules/mcp/tools/upstream.js";
 import { logger } from "../lib/logger";
+import {
+  DEFAULT_SESSION_IDLE_TIMEOUT_MS,
+  HttpSessionManager,
+  type ManagedHttpSession,
+} from "./http-session-manager.js";
 
-interface HttpSession {
-  server: McpServer;
-  transport: WebStandardStreamableHTTPServerTransport;
+async function disposeHttpSession(session: ManagedHttpSession, reason: string): Promise<void> {
+  try {
+    await session.transport.close();
+  } catch (error) {
+    logger.warn({ error, reason }, "MCP HTTP transport close failed");
+  }
+  try {
+    await session.server.close();
+  } catch (error) {
+    logger.warn({ error, reason }, "MCP HTTP server close failed");
+  } finally {
+    // Always release process-wide references, even if a close operation fails.
+    disposeRegisteredTools(session.server);
+    disposeLiveServer(session.server);
+  }
+  logger.info({ sessionId: session.sessionId, reason, activeSessions: sessions.size }, "MCP HTTP session disposed");
 }
 
-const sessions = new Map<string, HttpSession>();
+const sessions = new HttpSessionManager({
+  idleTimeoutMs: DEFAULT_SESSION_IDLE_TIMEOUT_MS,
+  getActiveToolCalls: getActiveToolCallCount,
+  disposeSession: disposeHttpSession,
+});
 
-export async function handleMcpHttpRequest(
-  request: Request,
-): Promise<Response> {
+function unknownSessionResponse(): Response {
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      error: { code: -32001, message: "Unknown MCP session" },
+      id: null,
+    }),
+    { status: 404, headers: { "content-type": "application/json" } },
+  );
+}
+
+async function disposeUninitializedServer(
+  server: McpServer,
+  transport: WebStandardStreamableHTTPServerTransport,
+): Promise<void> {
+  try {
+    await transport.close();
+  } catch (error) {
+    logger.warn({ error }, "Uninitialized MCP transport close failed");
+  }
+  try {
+    await server.close();
+  } catch (error) {
+    logger.warn({ error }, "Uninitialized MCP server close failed");
+  } finally {
+    disposeRegisteredTools(server);
+    disposeLiveServer(server);
+  }
+}
+
+export async function handleMcpHttpRequest(request: Request): Promise<Response> {
   const sessionId = request.headers.get("mcp-session-id");
 
   const startedAt = performance.now();
@@ -44,23 +96,18 @@ export async function handleMcpHttpRequest(
   };
 
   if (sessionId) {
-    const session = sessions.get(sessionId);
+    const requestHandle = sessions.beginRequest(sessionId);
+    if (!requestHandle) return logResponse(unknownSessionResponse());
 
-    if (!session) {
+    try {
+      const response = await requestHandle.session.transport.handleRequest(request);
       return logResponse(
-        new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            error: { code: -32001, message: "Unknown MCP session" },
-            id: null,
-          }),
-          { status: 404, headers: { "content-type": "application/json" } },
-        ),
+        sessions.trackResponse(requestHandle.session, response),
+        sessionId,
       );
+    } finally {
+      requestHandle.release();
     }
-
-    const response = await session.transport.handleRequest(request);
-    return logResponse(response, sessionId);
   }
 
   if (request.method === "GET" || request.method === "DELETE") {
@@ -76,35 +123,47 @@ export async function handleMcpHttpRequest(
     );
   }
 
+  const server = await createServer();
   let sessionIdForCleanup: string | undefined;
+  let transportClosed = false;
+  const session: ManagedHttpSession = {
+    sessionId: "",
+    server,
+    transport: undefined as unknown as WebStandardStreamableHTTPServerTransport,
+    lastActivityAt: Date.now(),
+    inFlightRequests: 1,
+    activeStreams: 0,
+    closing: false,
+  };
 
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: () => crypto.randomUUID(),
     onsessioninitialized: (id) => {
       sessionIdForCleanup = id;
+      sessions.add(id, session);
       logger.info(
         {
           event: "mcp_session_initialized",
           ...requestLog,
           createdSessionId: id,
+          activeSessions: sessions.size,
         },
         "MCP session initialized",
       );
     },
     onsessionclosed: (id) => {
-      sessions.delete(id);
       logger.info(
         { event: "mcp_session_closed", sessionId: id },
         "MCP session closed",
       );
     },
   });
-
-  const server = await createServer();
+  session.transport = transport;
 
   transport.onclose = () => {
+    transportClosed = true;
     if (sessionIdForCleanup) {
-      sessions.delete(sessionIdForCleanup);
+      sessions.closeFromTransport(sessionIdForCleanup);
       logger.info(
         { event: "mcp_transport_closed", sessionId: sessionIdForCleanup },
         "MCP transport closed",
@@ -112,26 +171,42 @@ export async function handleMcpHttpRequest(
     }
   };
 
-  await server.connect(transport);
+  try {
+    await server.connect(transport);
+    const response = await transport.handleRequest(request);
 
-  const response = await transport.handleRequest(request);
+    if (sessionIdForCleanup) {
+      if (!transportClosed) {
+        return logResponse(sessions.trackResponse(session, response), sessionIdForCleanup);
+      }
+      // The transport-close callback has already transferred disposal to the manager.
+      return logResponse(response, sessionIdForCleanup);
+    }
 
-  if (sessionIdForCleanup) {
-    sessions.set(sessionIdForCleanup, { server, transport });
+    // Invalid or non-initialization first requests do not create a reusable session.
+    await disposeUninitializedServer(server, transport);
+    return logResponse(response);
+  } catch (error) {
+    if (sessionIdForCleanup) {
+      // Closing the transport routes cleanup through the session manager.
+      try {
+        await transport.close();
+      } finally {
+        sessions.closeFromTransport(sessionIdForCleanup);
+      }
+    } else {
+      await disposeUninitializedServer(server, transport);
+    }
+    throw error;
+  } finally {
+    session.inFlightRequests = Math.max(0, session.inFlightRequests - 1);
+    if (sessionIdForCleanup) {
+      // Also drains a session whose transport closed during the initial request.
+      await sessions.sweep();
+    }
   }
-
-  return logResponse(response, sessionIdForCleanup);
 }
 
 export async function closeMcpHttpSessions(): Promise<void> {
-  const currentSessions = [...sessions.entries()];
-  sessions.clear();
-
-  await Promise.allSettled(
-    currentSessions.map(async ([sessionId, { server, transport }]) => {
-      await transport.close();
-      await server.close();
-      logger.info({ sessionId }, "MCP HTTP session disposed");
-    }),
-  );
+  await sessions.closeAll();
 }

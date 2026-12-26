@@ -126,6 +126,16 @@ export class AdminApi {
     return this.request<{ skills: AdminProjectSkill[] }>("/api/projects/" + encodeURIComponent(id) + "/skills");
   }
 
+  // Skill library (shared by every agent through skill_list / skill_load).
+  skills() { return this.request<{ skills: AdminSkill[]; root: string }>("/api/skills"); }
+  skill(name: string) { return this.request<{ skill: AdminSkillDetail }>("/api/skills/" + encodeURIComponent(name)); }
+  createSkill(input: { name: string; description: string; body: string }) { return this.request<{ skill: AdminSkill }>("/api/skills", { method: "POST", body: input }); }
+  updateSkill(name: string, patch: { content?: string; enabledByDefault?: boolean }) { return this.request<{ skill: AdminSkillDetail }>("/api/skills/" + encodeURIComponent(name), { method: "PATCH", body: patch }); }
+  deleteSkill(name: string) { return this.request<unknown>("/api/skills/" + encodeURIComponent(name), { method: "DELETE" }); }
+  skillFile(name: string, path: string) { return this.request<{ file: AdminSkillFileContent }>("/api/skills/" + encodeURIComponent(name) + "/file?path=" + encodeURIComponent(path)); }
+  discoverSkills(roots: string[] = []) { return this.request<{ skills: AdminDiscoveredSkill[] }>("/api/skills/discover" + (roots.length ? "?" + roots.map((r) => "root=" + encodeURIComponent(r)).join("&") : "")); }
+  importSkills(paths: string[], overwrite = false) { return this.request<{ results: { path: string; ok: boolean; skill?: string; error?: string }[] }>("/api/skills/import", { method: "POST", body: { paths, overwrite } }); }
+  uploadSkill(filename: string, data: string, overwrite = false) { return this.request<{ skill: AdminSkill }>("/api/skills/upload", { method: "POST", body: { filename, data, overwrite } }); }
   setProjectSkill(id: string, name: string, enabled: boolean | null) {
     return this.request<{ skill: AdminProjectSkill }>("/api/projects/" + encodeURIComponent(id) + "/skills/" + encodeURIComponent(name), { method: "PUT", body: { enabled } });
   }
@@ -236,4 +246,8 @@ export interface AdminProjectDetail {
   todos: { id: string; title: string; status: "pending" | "in_progress" | "completed"; updatedBy: string | null }[];
 }
 
+export interface AdminSkill { name: string; description: string; source: string; hasScripts: boolean; enabledByDefault: boolean; createdAt: string; updatedAt: string }
+export interface AdminSkillDetail extends AdminSkill { path: string; content: string; files: { path: string; size: number; script: boolean }[] }
+export interface AdminDiscoveredSkill { path: string; name: string; description: string; origin: string; imported: boolean; error?: string }
+export interface AdminSkillFileContent { path: string; size: number; text?: string; binary?: boolean; truncated?: boolean }
 export interface AdminProjectSkill { name: string; description: string; hasScripts: boolean; enabled: boolean; override: boolean | null; enabledByDefault: boolean }

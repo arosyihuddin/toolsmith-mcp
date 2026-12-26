@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile, lstat, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertSafePathWithinRoot, atomicWriteFile, readRegularFile, withSafePath } from "../src/lib/secure-filesystem";
+import { assertSafePathWithinRoot, atomicWriteFile, readDirectoryWithinRoot, readRegularFile, withSafePath } from "../src/lib/secure-filesystem";
 
 const roots: string[] = [];
 
@@ -138,4 +138,28 @@ test("atomic writes refuse non-file targets", async () => {
   const directory = join(root, "directory");
   await mkdir(directory);
   await expect(atomicWriteFile(directory, "nope")).rejects.toThrow("regular file");
+});
+
+// Regression: the workspace root itself must open as the root, not through its
+// parent (which lies outside the root and was rejected, or listed instead).
+test("lists the workspace root itself", async () => {
+  const { root } = await fixture();
+  await writeFile(join(root, "a.txt"), "a");
+  await mkdir(join(root, "sub"));
+  const entries = await readDirectoryWithinRoot(root, root);
+  expect(entries.map((entry) => entry.name).sort()).toEqual(["a.txt", "sub"]);
+});
+
+test("operations on the root receive a path to the root, not its parent", async () => {
+  const { root } = await fixture();
+  await writeFile(join(root, "marker.txt"), "here");
+  const seen = await withSafePath(root, root, async (safePath) => readFile(join(safePath, "marker.txt"), "utf8"));
+  expect(seen).toBe("here");
+});
+
+test("rejects a root that is itself reached through a symlink component", async () => {
+  const { root, outside } = await fixture();
+  const alias = join(outside, "alias-root");
+  await symlink(root, alias, "dir");
+  await expect(readDirectoryWithinRoot(alias, alias)).rejects.toThrow();
 });

@@ -91,6 +91,18 @@ export async function withSafePath<T>(
   operation: (safePath: string) => Promise<T>,
 ): Promise<T> {
   await assertSafePathWithinRoot(path, root);
+  // The root itself is pinned directly. Its parent lies outside the root, so
+  // going through the parent (as for any other path) would always be rejected.
+  if (resolve(path) === resolve(root)) {
+    const directory = await openDirectoryPathNoFollow(root);
+    try {
+      const pinnedRoot = process.platform === "linux" ? `/proc/${process.pid}/fd/${directory.fd}` : root;
+      if ((await realpath(pinnedRoot)) !== (await realpath(root))) throw new Error("Workspace path resolves outside the allowed directory");
+      return await operation(pinnedRoot);
+    } finally {
+      await directory.close();
+    }
+  }
   const parent = dirname(path);
   const directory = await openDirectoryPathNoFollow(parent);
   try {
@@ -98,8 +110,7 @@ export async function withSafePath<T>(
     const rootReal = await realpath(root);
     const parentReal = await realpath(pinnedParent);
     if (!isWithin(parentReal, rootReal)) throw new Error("Workspace path resolves outside the allowed directory");
-    const safePath = resolve(path) === resolve(root) ? pinnedParent : join(pinnedParent, basename(path));
-    if (resolve(path) === resolve(root)) return await operation(safePath);
+    const safePath = join(pinnedParent, basename(path));
     const leaf = await lstat(safePath).catch((error) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;

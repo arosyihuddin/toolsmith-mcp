@@ -43,7 +43,21 @@ function finish(id: string, status: ApprovalStatus, approved: boolean) {
   pending.updatedAt = now();
   pending.resolve({ approved, status });
   emitDashboardEvent({ type: "approval.updated", data: publicApproval(pending) });
+  pruneFinished();
   return true;
+}
+
+/** Decided approvals kept in memory for the history view; pending ones are never dropped. */
+export const MAX_FINISHED_APPROVALS = 200;
+function pruneFinished() {
+  let finished = 0;
+  for (const approval of approvals.values()) if (approval.status !== "pending") finished++;
+  if (finished <= MAX_FINISHED_APPROVALS) return;
+  // Map iteration follows insertion order, so the oldest decisions go first.
+  for (const [id, approval] of approvals) {
+    if (finished <= MAX_FINISHED_APPROVALS) break;
+    if (approval.status !== "pending") { approvals.delete(id); finished--; }
+  }
 }
 
 

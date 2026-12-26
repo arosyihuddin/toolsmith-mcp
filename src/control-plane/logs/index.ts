@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, lt } from "drizzle-orm";
+import { and, count, desc, eq, gte, like, lt, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
 import { toolCallLogs, type NewToolCallLog, type ToolCallLog } from "../db/schema";
 import { emitDashboardEvent } from "../../modules/dashboard/events";
@@ -21,6 +21,36 @@ export function updateToolCallLog(id: string, patch: Partial<Omit<ToolCallLogInp
   const saved = db.select().from(toolCallLogs).where(eq(toolCallLogs.id, id)).get();
   if (saved) emitDashboardEvent({ type: "tool_call.updated", data: saved });
   return saved;
+}
+
+export const LOG_STATUSES = ["waiting_approval", "running", "success", "error"] as const;
+export interface ToolCallLogPageQuery { page?: number; pageSize?: number; status?: string; query?: string }
+export interface ToolCallLogPage { logs: ToolCallLog[]; total: number; page: number; pageSize: number; pages: number }
+
+/**
+ * One page of tool calls, newest first, with the total matching count so the
+ * console can paginate. Filtering (status, tool name / session / request id)
+ * runs in SQLite over every stored call, not just the rows already loaded.
+ */
+export function listToolCallLogPage(input: ToolCallLogPageQuery = {}): ToolCallLogPage {
+  const pageSize = Math.min(Math.max(Math.trunc(input.pageSize ?? 50) || 50, 1), 200);
+  const conditions: SQL[] = [];
+  if (input.status && (LOG_STATUSES as readonly string[]).includes(input.status)) conditions.push(eq(toolCallLogs.status, input.status));
+  const query = input.query?.trim().slice(0, 200);
+  if (query) {
+    // Escape LIKE wildcards so a search for "a_b" matches literally.
+    const pattern = "%" + query.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+    const match = (column: typeof toolCallLogs.toolName | typeof toolCallLogs.sessionId | typeof toolCallLogs.requestId) => like(column, pattern).append(sql` ESCAPE '\\'`);
+    conditions.push(or(match(toolCallLogs.toolName), match(toolCallLogs.sessionId), match(toolCallLogs.requestId))!);
+  }
+  const where = conditions.length ? and(...conditions) : undefined;
+  const total = db.select({ total: count() }).from(toolCallLogs).where(where).get()?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(Math.max(Math.trunc(input.page ?? 1) || 1, 1), pages);
+  const logs = db.select().from(toolCallLogs).where(where)
+    .orderBy(desc(toolCallLogs.timestamp), desc(toolCallLogs.id))
+    .limit(pageSize).offset((page - 1) * pageSize).all();
+  return { logs, total, page, pageSize, pages };
 }
 
 export function listToolCallLogs(limit = 100): ToolCallLog[] {

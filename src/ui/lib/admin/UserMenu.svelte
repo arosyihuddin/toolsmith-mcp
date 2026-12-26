@@ -60,15 +60,15 @@
 
   {#if open}
     <div role="menu" aria-label="Menu akun"
-      class={["absolute z-40 w-56 rounded-lg border border-line-strong bg-surface-raised p-1 shadow-xl", compact ? "right-0 top-full mt-1.5" : "bottom-full left-0 mb-1.5"]}>
+      class={["absolute z-40 w-56 ts-pop ts-pop-in rounded-xl border border-line bg-pop p-1.5", compact ? "right-0 top-full mt-1.5" : "bottom-full left-0 mb-1.5"]}>
       <div class="flex items-center gap-2.5 px-2.5 py-2">
         <span class="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-surface-active text-sm font-semibold text-fg-muted">{initial}</span>
         <div class="min-w-0 leading-4"><div class="truncate text-sm font-medium">{username}</div><div class="text-xs text-fg-faint">Administrator server ini</div></div>
       </div>
-      <div class="my-1 h-px bg-line"></div>
-      <button type="button" role="menuitem" tabindex="-1" class="flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-fg-muted outline-none hover:bg-surface-hover hover:text-fg focus-visible:bg-surface-hover" onclick={() => pick(ontoken)}><Icon name="key" size={15} />API token</button>
-      <div class="my-1 h-px bg-line"></div>
-      <button type="button" role="menuitem" tabindex="-1" disabled={busy} class="flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-danger outline-none hover:bg-danger/10 focus-visible:bg-danger/10 disabled:opacity-50" onclick={() => pick(onlogout)}><Icon name="logout" size={15} />{busy ? "Keluar…" : "Logout"}</button>
+      <div class="mx-1.5 my-1 h-px bg-line-strong/70"></div>
+      <button type="button" role="menuitem" tabindex="-1" class="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm text-fg outline-none hover:bg-surface-hover focus-visible:bg-surface-hover" onclick={() => pick(ontoken)}><Icon name="key" size={15} />API token</button>
+      <div class="mx-1.5 my-1 h-px bg-line-strong/70"></div>
+      <button type="button" role="menuitem" tabindex="-1" disabled={busy} class="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm text-danger outline-none hover:bg-danger/10 focus-visible:bg-danger/10 disabled:opacity-50" onclick={() => pick(onlogout)}><Icon name="logout" size={15} />{busy ? "Keluar…" : "Logout"}</button>
     </div>
   {/if}
 </div>

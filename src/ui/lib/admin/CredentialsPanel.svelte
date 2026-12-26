@@ -108,7 +108,7 @@
     }
   }
 
-  const inputClass = "h-10 w-full rounded-md border border-line bg-surface px-3 text-sm outline-none transition placeholder:text-fg-faint hover:border-line-strong focus-visible:border-accent/60 focus-visible:ring-1 focus-visible:ring-accent/40 sm:h-9";
+  const inputClass = "h-10 w-full rounded-lg border border-line-field bg-field px-3 text-sm outline-none transition placeholder:text-fg-faint hover:border-line-strong focus-visible:border-accent/60 focus-visible:ring-1 focus-visible:ring-accent/40 sm:h-9";
   // Close only when the press started on the backdrop too, so dragging a
   // text selection out of an input does not close the form.
   let pressedBackdrop = false;

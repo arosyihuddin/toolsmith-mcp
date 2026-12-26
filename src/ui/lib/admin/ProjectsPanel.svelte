@@ -131,7 +131,7 @@
             {#if detail.project.summaryUpdatedBy}<span class="text-xs text-fg-faint">{detail.project.summaryUpdatedBy} · {detail.project.summaryUpdatedAt ? timeAgo(detail.project.summaryUpdatedAt, now) : ""}</span>{/if}
           </div>
           <textarea bind:value={draft} rows="8" spellcheck="false" aria-label="Ringkasan proyek" placeholder="Tujuan, stack, struktur, konvensi, perintah build/test, status…"
-            class="w-full resize-y rounded-md border border-line bg-surface px-3 py-2 font-mono text-[13px] leading-6 outline-none placeholder:text-fg-faint focus-visible:border-accent/60"></textarea>
+            class="w-full resize-y rounded-lg border border-line-field bg-field px-3 py-2 font-mono text-[13px] leading-6 outline-none placeholder:text-fg-faint focus-visible:border-accent/60"></textarea>
           <div class="flex items-center gap-2">
             <button type="button" disabled={!dirty || saving} class="h-9 rounded-md bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent-hover disabled:opacity-50 sm:h-8" onclick={save}>{saving ? "Menyimpan…" : "Simpan"}</button>
             {#if dirty}<span class="text-xs text-warning">Belum disimpan</span>{/if}
@@ -169,7 +169,7 @@
               <li class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
                 <span class={["h-2 w-2 shrink-0 rounded-full", skill.enabled ? "bg-success" : "bg-fg-faint"]}></span>
                 <span class="min-w-0 flex-1"><span class="block font-mono text-sm">{skill.name}</span><span class="line-clamp-1 text-xs text-fg-subtle">{skill.description}</span></span>
-                <div class="inline-flex items-center gap-0.5 rounded-md border border-line bg-surface p-0.5" role="group" aria-label={"Skill " + skill.name}>
+                <div class="inline-flex items-center gap-0.5 rounded-lg border border-line bg-surface p-0.5 dark:border-transparent dark:bg-canvas" role="group" aria-label={"Skill " + skill.name}>
                   {#each [[null, "Bawaan"], [true, "Aktif"], [false, "Nonaktif"]] as [value, label] (label)}
                     <button type="button" aria-pressed={skill.override === value}
                       class={["h-8 rounded px-2.5 text-xs font-medium transition-colors sm:h-7", skill.override === value ? "bg-surface-active text-fg" : "text-fg-subtle hover:text-fg"]}

@@ -194,7 +194,7 @@
 <div class="space-y-4">
   <!-- Search + summary filters -->
   <div class="space-y-3">
-    <label class="flex h-10 items-center gap-2 rounded-lg border border-line bg-surface-raised px-3 transition focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/40">
+    <label class="flex h-10 items-center gap-2 rounded-lg border border-line-field bg-field px-3 transition focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/40">
       <Icon name="search" size={15} class="text-fg-faint" />
       <input bind:value={search} type="search" placeholder="Cari nama atau deskripsi tool…" aria-label="Cari tool" class="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-fg-faint" />
     </label>

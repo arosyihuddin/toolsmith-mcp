@@ -133,7 +133,7 @@ export function registerBrowserTools(server: McpServer) {
   });
 
   registerExposedTool(server, "browser_click", {
-    description: `Click an element by its snapshot ref and return a fresh snapshot when available. ${EXTENSION_HINT}`,
+    description: `Click an element by its snapshot ref and return a fresh snapshot when available. Native dropdowns (combobox/listbox from a <select>) cannot be opened by clicking; use browser_select_option for those. ${EXTENSION_HINT}`,
     inputSchema: { ref: refArg, tabId: tabIdArg, client: clientArg }, annotations: webAction,
   }, async ({ ref, tabId, client }) => {
     try { return result(await dispatch("click", { ref: normalizeRef(ref), ...(tabId ? { tabId } : {}) }, client)); }
@@ -141,11 +141,11 @@ export function registerBrowserTools(server: McpServer) {
   });
 
   registerExposedTool(server, "browser_type", {
-    description: `Type text into an element by its snapshot ref, optionally submitting with Enter, and return a fresh snapshot when available. ${EXTENSION_HINT}`,
+    description: `Type text into an element by its snapshot ref, character by character, optionally submitting afterwards, and return a fresh snapshot when available. With submit the result says whether and how it was submitted (submitted, submitVia, submitButton); when submitted is false, click the page's submit button yourself. ${EXTENSION_HINT}`,
     inputSchema: {
       ref: refArg,
       text: z.string().describe("Text to type into the element."),
-      submit: z.boolean().optional().describe("Press Enter after typing."),
+      submit: z.boolean().optional().describe("Submit after typing: clicks the form's submit button, or a nearby Submit/Login button when the page has no form."),
       tabId: tabIdArg,
       client: clientArg,
     }, annotations: webAction,
@@ -219,7 +219,7 @@ export function registerBrowserTools(server: McpServer) {
   });
 
   registerExposedTool(server, "browser_select_option", {
-    description: `Choose option(s) in a dropdown (<select>) by its snapshot ref. Match by option value or visible label; pass several values for a multi-select. Returns a fresh snapshot. ${EXTENSION_HINT}`,
+    description: `Choose option(s) in a native dropdown (<select>, shown as combobox, or listbox when it allows several) by its snapshot ref, without opening it. Match by option value or visible label; pass several values for a listbox. Returns a fresh snapshot. For custom JavaScript dropdowns, click the control and then the option instead. ${EXTENSION_HINT}`,
     inputSchema: {
       ref: refArg,
       values: z.array(z.string().min(1)).min(1).max(50).describe("Option values or labels to select."),
@@ -282,12 +282,12 @@ export function registerBrowserTools(server: McpServer) {
   });
 
   registerExposedTool(server, "browser_fill_credential", {
-    description: "Fill a saved account into a login form without seeing its secrets: the browser extension types the password into the password field (ref) and, when usernameRef is given, the username into that field. It only works on the account's allowed domains and only into a real password field. You get back which fields were filled, never the values. Optionally submits the form. " + EXTENSION_HINT,
+    description: "Fill a saved account into a login form without seeing its secrets: the browser extension types the password into the password field (ref) and, when usernameRef is given, the username into that field. It only works on the account's allowed domains and only into a real password field. You get back which fields were filled, never the values. Optionally submits afterwards; the result then says submitted, submitVia (button, form or none) and submitButton. When submitted is false, click the login button yourself. " + EXTENSION_HINT,
     inputSchema: {
       credential: z.string().min(1).max(64).describe("Account name from browser_list_credentials."),
       ref: refArg.describe("Snapshot ref of the password field."),
       usernameRef: refArg.optional().describe("Snapshot ref of the username/email field, when the form has one."),
-      submit: z.boolean().optional().describe("Submit the form after filling."),
+      submit: z.boolean().optional().describe("Submit after filling: clicks the form's submit button, or a nearby Submit/Login button when the page has no form."),
       tabId: tabIdArg,
       client: clientArg,
     }, annotations: webAction,

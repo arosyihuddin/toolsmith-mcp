@@ -15,6 +15,13 @@
       "when": 1794737891255,
       "tag": "0001_upstream_mcp",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798283378229,
+      "tag": "0002_browser_credentials",
+      "breakpoints": true
     }
   ]
 }

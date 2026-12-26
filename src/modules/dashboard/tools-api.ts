@@ -65,6 +65,25 @@ export async function handleToolsApi(request: Request, url: URL): Promise<Respon
     }
   }
 
+  // Bulk change, e.g. every tool in one category: { names, permission }
+  // where permission null clears the overrides (back to default/section).
+  if (url.pathname === "/api/tools/bulk" && request.method === "PATCH") {
+    try {
+      const body = (await request.json()) as { names?: unknown; permission?: unknown };
+      if (!Array.isArray(body.names) || !body.names.length || body.names.length > 500 || !body.names.every((name) => typeof name === "string"))
+        throw new Error("names must be a non-empty array of tool names");
+      if (body.permission !== null && (body.permission === "custom" || !permissionModes.includes(body.permission as PermissionMode)))
+        throw new Error("permission must be always_allow, require_approval, blocked, or null");
+      const known = new Set((await getDashboardTools()).map((tool) => tool.name));
+      const unknown = (body.names as string[]).filter((name) => !known.has(name));
+      if (unknown.length) return Response.json({ error: `Unknown tool: ${unknown.join(", ")}` }, { status: 404 });
+      for (const name of new Set(body.names as string[])) setToolPermission(name, body.permission as PermissionMode | null);
+      return Response.json({ tools: await getDashboardTools() }, { headers: { "cache-control": "no-store" } });
+    } catch (error) {
+      return Response.json({ error: error instanceof Error ? error.message : "Unable to update tools" }, { status: 400 });
+    }
+  }
+
   const toolMatch = url.pathname.match(/^\/api\/tools\/(.+)$/);
   if (toolMatch && request.method === "PATCH") {
     try {

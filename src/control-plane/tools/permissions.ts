@@ -12,6 +12,32 @@ export type PermissionSection = "read_only" | "edit_delete" | "other";
 export { legacyCustomRules as customRules };
 export type { CustomPermissionRule } from "./custom-rules";
 
+/**
+ * Per-tool defaults that win over the section policy while the tool has no
+ * explicit override. These are harmless agent-bookkeeping tools that would
+ * otherwise ask for approval on every call. An explicit override (including
+ * "require_approval") still takes precedence; clearing it returns here.
+ */
+export const defaultToolPermissions: Readonly<Record<string, PermissionMode>> = Object.freeze({
+  todo: "always_allow",
+  wait: "always_allow",
+  context_notes: "always_allow",
+});
+
+/**
+ * Browser automation runs in the user's own browser, which shows every
+ * action (frame, cursor, activity log) and lets the user take over a tab
+ * with one click, so it is allowed by default. Credentials stay
+ * domain-locked and are never shown to the model.
+ */
+const BROWSER_TOOL_PREFIX = "browser_";
+
+export function defaultPermissionForTool(name: string): PermissionMode | null {
+  if (Object.hasOwn(defaultToolPermissions, name)) return defaultToolPermissions[name];
+  if (name.startsWith(BROWSER_TOOL_PREFIX)) return "always_allow";
+  return null;
+}
+
 export function permissionSectionForRisk(risk: string): PermissionSection {
   if (risk === "low") return "read_only";
   if (risk === "isolated") return "other";
@@ -44,9 +70,10 @@ export function getToolPermission(name: string, risk: string) {
   const hasOverride = !!row?.permissionOverride && ["always_allow", "require_approval", "blocked", "custom"].includes(row.permissionOverride);
   const sectionPermission = getSectionPermissions()[section];
   const sectionCustomRule = getSectionCustomRules()[section];
-  const permission = hasOverride ? override : sectionPermission;
+  const defaultPermission = defaultPermissionForTool(name);
+  const permission = hasOverride ? override : defaultPermission ?? sectionPermission;
   const customRule = hasOverride && override === "custom" ? normalizeCustomPermissionRule(row?.customRule) : sectionCustomRule;
-  return { section, permission, permissionOverride: hasOverride ? override : null, sectionPermission, customRule, sectionCustomRule };
+  return { section, permission, permissionOverride: hasOverride ? override : null, defaultPermission, sectionPermission, customRule, sectionCustomRule };
 }
 export function setToolPermission(name: string, permission: PermissionMode | null, customRule?: CustomPermissionRule) {
   const timestamp = now();

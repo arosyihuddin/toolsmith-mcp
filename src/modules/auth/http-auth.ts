@@ -31,3 +31,20 @@ export async function authorizeHttpRequest(request: Request, allowOAuth = false)
   if (expectedBytes.length !== suppliedBytes.length || !timingSafeEqual(expectedBytes, suppliedBytes)) return { failure: Response.json({ error: "Unauthorized" }, { status: 401, headers }) };
   return { failure: null };
 }
+
+
+/** Validate the extension's first-message token using MCP OAuth or the internal API token. */
+export async function authorizeBrowserToken(token: string, request: Request): Promise<boolean> {
+  if (!token) return false;
+  try {
+    const verified = await verifyOAuthAccessToken(token, request);
+    if (verified && verified.scopes.includes("mcp:tools")) return true;
+  } catch {
+    // Fall through to the internal token check; failures remain fail-closed.
+  }
+  const expected = process.env.TOOLSMITH_API_TOKEN?.trim() ?? "";
+  if (!expected) return false;
+  const expectedBytes = Buffer.from(expected);
+  const suppliedBytes = Buffer.from(token);
+  return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes);
+}

@@ -6,7 +6,12 @@ server:
 
 security:
   api_token: replace-with-a-random-secret
-  sudo_encryption_key: replace-with-a-stable-secret
+  # Kunci enkripsi untuk semua secret yang disimpan server: password sudo,
+  # secret upstream MCP, dan akun browser. Minimal 32 karakter.
+  # Buat dengan: openssl rand -hex 32
+  # Jangan diganti setelah ada data tersimpan, karena data lama tidak bisa dibuka lagi.
+  # (Nama lama `sudo_encryption_key` masih dibaca.)
+  encryption_key: replace-with-a-stable-secret-of-32-chars-or-more
 
 oauth:
   public_url: ""

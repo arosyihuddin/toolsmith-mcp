@@ -169,3 +169,28 @@ export type UpstreamServer = typeof upstreamServers.$inferSelect;
 export type NewUpstreamServer = typeof upstreamServers.$inferInsert;
 export type UpstreamTool = typeof upstreamTools.$inferSelect;
 export type NewUpstreamTool = typeof upstreamTools.$inferInsert;
+
+/**
+ * Website accounts the browser extension can fill without the model ever
+ * seeing the secret. Username and password are AES-256-GCM encrypted
+ * (see modules/credentials). `domains` is a JSON array of hostnames the
+ * account may be used on; the extension re-checks the tab before typing.
+ */
+export const browserCredentials = sqliteTable(
+  "browser_credentials",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    label: text("label"),
+    usernameSecret: text("username_secret"),
+    passwordSecret: text("password_secret").notNull(),
+    domains: text("domains").notNull(),
+    hideUsername: integer("hide_username", { mode: "boolean" }).notNull().default(false),
+    lastUsedAt: text("last_used_at"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("idx_browser_credentials_name").on(table.name)],
+);
+
+export type BrowserCredentialRow = typeof browserCredentials.$inferSelect;

@@ -10,7 +10,7 @@ import {
   writeFile,
   copyFile,
 } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -32,6 +32,15 @@ const LEGACY_ENV_FILE = join(CONFIG, ".env");
 const UNIT_DIR = join(HOME, ".config/systemd/user");
 const UNIT_FILE = join(UNIT_DIR, "toolsmith.service");
 const USER_BIN = join(HOME, ".local/bin");
+const FNM_NODE_VERSIONS = join(HOME, ".local/share/fnm/node-versions");
+function stableNodeRuntimeDirs(): string[] {
+  try {
+    return readdirSync(FNM_NODE_VERSIONS, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join(FNM_NODE_VERSIONS, entry.name, "installation", "bin"))
+      .filter((dir) => { try { return statSync(dir).isDirectory(); } catch { return false; } });
+  } catch { return []; }
+}
 const LAUNCHER = join(BIN, "toolsmith");
 const BUN_BIN = join(BIN, "bun");
 const REPOSITORY = "https://github.com/arosyihuddin/toolsmith-mcp.git";
@@ -116,7 +125,7 @@ async function writeConfig() {
     server: { host: legacy.MCP_HTTP_HOST || "127.0.0.1", port, path: legacy.MCP_HTTP_PATH || "/mcp", transport: legacy.MCP_TRANSPORT || "http" },
     security: {
       api_token: legacy.TOOLSMITH_API_TOKEN || randomBytes(32).toString("hex"),
-      sudo_encryption_key: legacy.TOOLSMITH_SUDO_ENCRYPTION_KEY || randomBytes(32).toString("hex"),
+      encryption_key: legacy.TOOLSMITH_ENCRYPTION_KEY || legacy.TOOLSMITH_SUDO_ENCRYPTION_KEY || randomBytes(32).toString("hex"),
       setup_token: randomBytes(32).toString("base64url"),
     },
     oauth: {
@@ -221,7 +230,9 @@ async function writeUnit() {
     DATA +
     "\nEnvironment=NODE_ENV=production\nEnvironment=PATH=" +
     BIN +
-    ":/usr/local/bin:/usr/bin:/bin\nExecStart=" +
+    ":" +
+    [...stableNodeRuntimeDirs(), "/usr/local/bin", "/usr/bin", "/bin"].join(":") +
+    "\nExecStart=" +
     BUN_BIN +
     " run dist/index.js\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n";
   await writeFile(UNIT_FILE, unit, { mode: 0o600 });

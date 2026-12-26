@@ -12,7 +12,7 @@ if (nodeEnv !== "development" && nodeEnv !== "production" && nodeEnv !== "test")
   throw new Error(`Invalid NODE_ENV: ${nodeEnv}. Expected development, production, or test.`);
 }
 export const configFilePath = process.env.TOOLSMITH_CONFIG ?? (nodeEnv === "production" ? join(userRoot, "config", "config.yml") : resolve(import.meta.dir, "../../config.yml"));
-type UserConfig = { server?: { host?: string; port?: number; path?: string; transport?: "stdio" | "http" | "both" }; security?: { api_token?: string; sudo_encryption_key?: string }; oauth?: { public_url?: string; username?: string; password?: string }; logging?: { level?: string; directory?: string } };
+type UserConfig = { server?: { host?: string; port?: number; path?: string; transport?: "stdio" | "http" | "both" }; security?: { api_token?: string; encryption_key?: string; sudo_encryption_key?: string }; oauth?: { public_url?: string; username?: string; password?: string }; logging?: { level?: string; directory?: string } };
 function loadUserConfig(): UserConfig {
   if (!existsSync(configFilePath)) return {};
   let value: unknown;
@@ -28,7 +28,10 @@ setDefault("MCP_HTTP_HOST", userConfig.server?.host);
 setDefault("MCP_HTTP_PORT", userConfig.server?.port);
 setDefault("MCP_HTTP_PATH", userConfig.server?.path);
 setDefault("TOOLSMITH_API_TOKEN", userConfig.security?.api_token);
-setDefault("TOOLSMITH_SUDO_ENCRYPTION_KEY", userConfig.security?.sudo_encryption_key);
+// security.encryption_key; sudo_encryption_key is the old name and still works.
+// An env var (new or old name) wins over the config file.
+if (userConfig.security?.encryption_key && userConfig.security?.sudo_encryption_key && userConfig.security.encryption_key !== userConfig.security.sudo_encryption_key) console.warn("[toolsmith] security.encryption_key dan security.sudo_encryption_key berbeda; yang dipakai encryption_key. Hapus sudo_encryption_key dari config.");
+setDefault("TOOLSMITH_ENCRYPTION_KEY", process.env.TOOLSMITH_SUDO_ENCRYPTION_KEY || userConfig.security?.encryption_key || userConfig.security?.sudo_encryption_key);
 setDefault("MCP_PUBLIC_URL", userConfig.oauth?.public_url);
 setDefault("TOOLSMITH_OAUTH_USERNAME", userConfig.oauth?.username);
 setDefault("TOOLSMITH_OAUTH_PASSWORD", userConfig.oauth?.password);

@@ -9,6 +9,7 @@ import { handleOverviewApi } from "./overview-api";
 import { handleRootCommandsApi } from "./root-commands-api";
 import { handleApprovalsApi } from "./approvals-api";
 import { handleWorkspaceFilesApi } from "./workspace-files-api";
+import { handleCredentialsApi } from "./credentials-api";
 
 export async function handleDashboardRequest(request: Request): Promise<Response> {
   const url = new URL(request.url);
@@ -45,6 +46,9 @@ export async function handleDashboardRequest(request: Request): Promise<Response
 
   const workspaceFilesResponse = await handleWorkspaceFilesApi(request, url);
   if (workspaceFilesResponse) return workspaceFilesResponse;
+
+  const credentialsResponse = await handleCredentialsApi(request, url);
+  if (credentialsResponse) return credentialsResponse;
 
   if (url.pathname === "/" || url.pathname === "/dashboard") {
     return Response.json({

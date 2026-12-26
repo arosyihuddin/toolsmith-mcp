@@ -73,9 +73,10 @@ Development runs read `config.yml` from the repository root. Installed productio
 | TOOLSMITH_API_TOKEN | Internal HTTP/control API Bearer token. |
 | TOOLSMITH_DEFAULT_CWD | Default workspace. |
 | TOOLSMITH_DATA_DIR | Control-plane database directory. |
-| TOOLSMITH_SUDO_ENCRYPTION_KEY | Stable secret of at least 32 characters. Keep this key unchanged while encrypted root-command credentials exist. |
+| TOOLSMITH_ENCRYPTION_KEY | Config `security.encryption_key`. Stable secret of at least 32 characters that encrypts every stored secret: the sudo password, upstream MCP secrets and browser credentials. Keep it unchanged while encrypted data exists. The old name `TOOLSMITH_SUDO_ENCRYPTION_KEY` / `sudo_encryption_key` is still read. |
 | Admin account | Created through the built-in Toolsmith Initial Setup UI; password is stored as a scrypt hash. |
 | TOOLSMITH_TERMINAL_ROOT | Root for relative terminal paths. |
+| TOOLSMITH_BROWSER_COMMAND_TIMEOUT_MS | Browser command timeout in milliseconds; defaults to 30000. |
 | MCP_PUBLIC_URL | Public HTTPS origin for OAuth discovery and callbacks; configured during Initial Setup or in config.yml. Unset disables remote OAuth. |
 | LOG_LEVEL | Log level; defaults to info. |
 
@@ -88,7 +89,7 @@ Example user configuration (config.example.yml):
       path: /mcp
     security:
       api_token: replace-with-a-random-secret
-      sudo_encryption_key: replace-with-a-stable-secret
+      encryption_key: replace-with-a-stable-secret-of-32-chars-or-more
     logging:
       level: info
       # directory: ~/.toolsmith/logs
@@ -113,6 +114,10 @@ required.
 GET /api/tools is the source of truth consumed by Toolsmith Console. The catalog includes filesystem/workspace tools, desktop automation, system diagnostics, root-command execution, and tunnel management. Exposure, permissions, custom rules, and approval decisions are enforced by the backend, not by the UI. Root-command allow rules match exact commands and arguments; seeded shutdown/reboot examples remain disabled by default.
 
 A configured working directory is a default cwd, not a filesystem or process sandbox. Treat tool arguments, paths, URLs, browser state, and client metadata as untrusted.
+
+## Browser control
+
+The `browser_*` tools control the user's real browser through the Toolsmith extension. The extension connects to `GET /browser/ws` and authenticates with its OAuth access token or internal API token in the first WebSocket message. Browser commands include tab listing/creation/selection, navigation, page snapshots, clicking, typing, key presses, screenshots, and bounded waits. When multiple extensions are connected, a `client` selector can target one; otherwise the most recently connected extension is used. Browser tools use the same exposure, permission, approval, and logging policy as other tools.
 
 ## Toolsmith Console
 

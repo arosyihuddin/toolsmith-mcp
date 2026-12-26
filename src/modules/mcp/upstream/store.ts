@@ -5,6 +5,7 @@
  * never includes secret values, only whether one is stored.
  */
 import { asc, eq } from "drizzle-orm";
+import { encryptionKeyMissingMessage } from "../../../lib/encryption-key.js";
 import { db } from "../../../control-plane/db/index.js";
 import {
   upstreamServers,
@@ -182,7 +183,7 @@ export function createServer(input: unknown): UpstreamServerPublic {
   const id = nextAvailableId(config.id, (candidate) => getServerRow(candidate) !== undefined);
   if ((authSecret !== undefined || Object.keys(config.env).length > 0) && !isSecretEncryptionConfigured())
     throw new Error(
-      "TOOLSMITH_SUDO_ENCRYPTION_KEY harus diatur (minimal 32 karakter) sebelum menyimpan secret upstream.",
+      encryptionKeyMissingMessage("menyimpan secret upstream"),
     );
   const timestamp = now();
   db.insert(upstreamServers)
@@ -247,7 +248,7 @@ export function updateServer(id: string, patch: Record<string, unknown>): Upstre
     !isSecretEncryptionConfigured()
   )
     throw new Error(
-      "TOOLSMITH_SUDO_ENCRYPTION_KEY harus diatur (minimal 32 karakter) sebelum menyimpan secret upstream.",
+      encryptionKeyMissingMessage("menyimpan secret upstream"),
     );
   db.update(upstreamServers)
     .set({

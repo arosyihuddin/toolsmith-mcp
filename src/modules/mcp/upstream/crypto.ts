@@ -1,23 +1,18 @@
 /**
  * Encryption of upstream secrets at rest, following the same pattern
  * as root-command passwords in control-plane/root-commands.ts:
- * AES-256-GCM with the TOOLSMITH_SUDO_ENCRYPTION_KEY, stored as
+ * AES-256-GCM with the Toolsmith encryption key (security.encryption_key), stored as
  * `iv.tag.ciphertext` (base64 parts joined by ".").
  */
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { encryptionKeyBytes, isEncryptionKeyConfigured } from "../../../lib/encryption-key.js";
 
 function encryptionKey(): Buffer {
-  const value = process.env.TOOLSMITH_SUDO_ENCRYPTION_KEY;
-  if (!value || value.length < 32)
-    throw new Error(
-      "TOOLSMITH_SUDO_ENCRYPTION_KEY harus diatur (minimal 32 karakter) sebelum menyimpan secret upstream.",
-    );
-  return Buffer.from(value, "utf8").subarray(0, 32);
+  return encryptionKeyBytes("menyimpan secret");
 }
 
 export function isSecretEncryptionConfigured(): boolean {
-  const value = process.env.TOOLSMITH_SUDO_ENCRYPTION_KEY;
-  return !!value && value.length >= 32;
+  return isEncryptionKeyConfigured();
 }
 
 export function encryptSecret(value: string): string {

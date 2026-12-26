@@ -41,8 +41,9 @@ test("applies the consolidated initial migration to a fresh database", () => {
     expect(tables).toContain("tool_call_logs");
     expect(tables).toContain("tool_permission_groups");
     expect(tables).toContain("workspace_recents");
+    expect(tables).toContain("browser_credentials");
     expect(sqlite.query("SELECT COUNT(*) AS count FROM tool_permission_groups").get()).toEqual({ count: 3 });
-    expect(sqlite.query("SELECT COUNT(*) AS count FROM __drizzle_migrations").get()).toEqual({ count: 2 });
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM __drizzle_migrations").get()).toEqual({ count: journal.entries.length });
   });
 });
 
@@ -62,6 +63,8 @@ test("re-applies the baseline safely to an existing database without overwriting
 
     expect(sqlite.query("SELECT permission FROM tool_permission_groups WHERE section = ?").get("read_only")).toEqual({ permission: "blocked" });
     expect(sqlite.query("SELECT COUNT(*) AS count FROM tool_permission_groups").get()).toEqual({ count: 3 });
-    expect(sqlite.query("SELECT COUNT(*) AS count FROM __drizzle_migrations").get()).toEqual({ count: 3 });
+    // previous history row + every migration in the journal
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM __drizzle_migrations").get()).toEqual({ count: journal.entries.length + 1 });
+    expect(sqlite.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'browser_credentials'").get()).toEqual({ name: "browser_credentials" });
   });
 });

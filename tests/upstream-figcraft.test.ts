@@ -173,7 +173,7 @@ describe("upstream FigCraft via isolated Toolsmith", () => {
     try {
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
-      expect(names).toHaveLength(46);
+      expect(names).toHaveLength(66);
       expect(names.filter((name) => name.startsWith("figcraft__"))).toHaveLength(18);
       expect(names).toContain("figcraft__list_commands");
       expect(names).toContain("system_info");
@@ -221,7 +221,7 @@ describe("upstream FigCraft via isolated Toolsmith", () => {
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
       expect(names).toContain("figcraft__list_commands");
-      expect(names).toHaveLength(46);
+      expect(names).toHaveLength(66);
     } finally {
       await client.close();
     }
@@ -232,7 +232,7 @@ describe("upstream FigCraft via isolated Toolsmith", () => {
     try {
       const listed = await after.listTools();
       const names = listed.tools.map((tool) => tool.name);
-      expect(names).toHaveLength(28);
+      expect(names).toHaveLength(48);
       expect(names.some((name) => name.startsWith("figcraft__"))).toBe(false);
     } finally {
       await after.close();

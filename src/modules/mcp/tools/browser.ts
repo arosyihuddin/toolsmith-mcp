@@ -1,0 +1,322 @@
+import { registerExposedTool } from "./register";
+import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { browserCallerFromClientInfo, browserClientManager } from "../../browser";
+import type { BrowserMethod } from "../../browser";
+import { errorMessage, errorResult, result } from "./shared";
+import { listCredentialsForModel, resolveCredentialForFill } from "../../credentials/store";
+
+const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+const readOnlyOnce = { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+const webAction = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } as const;
+const browserState = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+const destructive = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;
+
+const clientArg = z.string().min(1).optional()
+  .describe("Browser extension clientId or label to use when several extensions are connected. Defaults to the most recently connected extension.");
+const tabIdArg = z.number().int().positive().optional()
+  .describe("Tab id from browser_tab_list. Defaults to the active tab.");
+const refArg = z.string().min(1)
+  .describe("Element ref from the latest browser_snapshot, for example e12 or [ref=e12].");
+
+const EXTENSION_HINT = "Requires the Toolsmith browser extension connected with browser control enabled.";
+
+function normalizeRef(ref: string): string {
+  const match = ref.trim().match(/^(?:\[ref=)?(e\d+)\]?$/);
+  return match ? match[1] : ref.trim();
+}
+
+function assertWebUrl(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Invalid URL: ${url}`);
+  }
+  if (!["http:", "https:", "about:"].includes(parsed.protocol)) {
+    throw new Error(`Refusing to open non-web URL scheme '${parsed.protocol}'. Only http, https, and about URLs are allowed.`);
+  }
+  return parsed.href;
+}
+
+
+function screenshotContent(data: unknown) {
+  const record = data && typeof data === "object" && !Array.isArray(data)
+    ? data as Record<string, unknown>
+    : {};
+  const base64 = [record.data, record.base64, record.png, record.image]
+    .find((value): value is string => typeof value === "string" && value.length > 0);
+  if (!base64) return result(data);
+  const mimeType = typeof record.mimeType === "string" ? record.mimeType
+    : typeof record.mime_type === "string" ? record.mime_type
+    : "image/png";
+  const { data: _data, base64: _base64, png: _png, image: _image, ...meta } = record;
+  return {
+    content: [
+      { type: "text" as const, text: JSON.stringify({ mime_type: mimeType, ...meta }, null, 2) },
+      { type: "image" as const, data: base64, mimeType },
+    ],
+  };
+}
+
+export function registerBrowserTools(server: McpServer) {
+  // Commands carry the calling MCP client's identity so the extension can
+  // show who is driving the tab (name + icon from clientInfo).
+  const dispatch = (method: BrowserMethod, params: Record<string, unknown>, client?: string, timeoutMs?: number) =>
+    browserClientManager.dispatch(method, params, {
+      client,
+      timeoutMs,
+      caller: browserCallerFromClientInfo(server.server.getClientVersion()),
+    });
+
+  registerExposedTool(server, "browser_tab_list", {
+    description: `List open tabs in the connected browser, including the connected extension clients. ${EXTENSION_HINT}`,
+    inputSchema: { client: clientArg }, annotations: readOnly,
+  }, async ({ client }) => {
+    try {
+      const tabs = await dispatch("tabs.list", {}, client);
+      return result({ clients: browserClientManager.listClients(), tabs });
+    } catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_tab_new", {
+    description: `Open a new browser tab, optionally at a URL, and make it active. ${EXTENSION_HINT}`,
+    inputSchema: {
+      url: z.string().min(1).optional().describe("URL to open in the new tab. Only http, https, and about URLs are allowed."),
+      client: clientArg,
+    }, annotations: webAction,
+  }, async ({ url, client }) => {
+    try { return result(await dispatch("tabs.new", url ? { url: assertWebUrl(url) } : {}, client)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_tab_close", {
+    description: `Close a browser tab by id. Unsaved page state in that tab is lost. ${EXTENSION_HINT}`,
+    inputSchema: {
+      tabId: z.number().int().positive().describe("Tab id from browser_tab_list."),
+      client: clientArg,
+    }, annotations: destructive,
+  }, async ({ tabId, client }) => {
+    try { return result(await dispatch("tabs.close", { tabId }, client)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_tab_select", {
+    description: `Make a browser tab the active tab. ${EXTENSION_HINT}`,
+    inputSchema: {
+      tabId: z.number().int().positive().describe("Tab id from browser_tab_list."),
+      client: clientArg,
+    }, annotations: browserState,
+  }, async ({ tabId, client }) => {
+    try { return result(await dispatch("tabs.select", { tabId }, client)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_navigate", {
+    description: `Navigate a browser tab to a URL and return the resulting page snapshot when available. ${EXTENSION_HINT}`,
+    inputSchema: {
+      url: z.string().min(1).describe("URL to open. Only http, https, and about URLs are allowed."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: webAction,
+  }, async ({ url, tabId, client }) => {
+    try { return result(await dispatch("navigate", { url: assertWebUrl(url), ...(tabId ? { tabId } : {}) }, client)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_snapshot", {
+    description: `Capture a compact accessibility-style snapshot of the page. Interactive elements carry [ref=eN] markers; pass a ref to browser_click or browser_type. Take a fresh snapshot after navigation or page changes. ${EXTENSION_HINT}`,
+    inputSchema: { tabId: tabIdArg, client: clientArg }, annotations: readOnly,
+  }, async ({ tabId, client }) => {
+    try { return result(await dispatch("snapshot", tabId ? { tabId } : {}, client)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_click", {
+    description: `Click an element by its snapshot ref and return a fresh snapshot when available. ${EXTENSION_HINT}`,
+    inputSchema: { ref: refArg, tabId: tabIdArg, client: clientArg }, annotations: webAction,
+  }, async ({ ref, tabId, client }) => {
+    try { return result(await dispatch("click", { ref: normalizeRef(ref), ...(tabId ? { tabId } : {}) }, client)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_type", {
+    description: `Type text into an element by its snapshot ref, optionally submitting with Enter, and return a fresh snapshot when available. ${EXTENSION_HINT}`,
+    inputSchema: {
+      ref: refArg,
+      text: z.string().describe("Text to type into the element."),
+      submit: z.boolean().optional().describe("Press Enter after typing."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: webAction,
+  }, async ({ ref, text, submit, tabId, client }) => {
+    try {
+      return result(await dispatch("type", {
+        ref: normalizeRef(ref),
+        text,
+        ...(submit !== undefined ? { submit } : {}),
+        ...(tabId ? { tabId } : {}),
+      }, client));
+    } catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_press_key", {
+    description: `Press a keyboard key in the page, for example Enter, Escape, Tab, ArrowDown, or a single character. ${EXTENSION_HINT}`,
+    inputSchema: {
+      key: z.string().min(1).describe("Key name, for example Enter, Escape, Tab, ArrowDown, PageDown, or a single character."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: webAction,
+  }, async ({ key, tabId, client }) => {
+    try { return result(await dispatch("press_key", { key, ...(tabId ? { tabId } : {}) }, client)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_screenshot", {
+    description: `Capture a PNG screenshot of the visible browser tab. ${EXTENSION_HINT}`,
+    inputSchema: { tabId: tabIdArg, client: clientArg }, annotations: readOnlyOnce,
+  }, async ({ tabId, client }) => {
+    try { return screenshotContent(await dispatch("screenshot", tabId ? { tabId } : {}, client)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  for (const [name, method, verb] of [
+    ["browser_back", "back", "Go back one page in the tab history"],
+    ["browser_forward", "forward", "Go forward one page in the tab history"],
+    ["browser_reload", "reload", "Reload the page"],
+  ] as const) {
+    registerExposedTool(server, name, {
+      description: `${verb} and return the resulting URL and title once it has loaded. ${EXTENSION_HINT}`,
+      inputSchema: { tabId: tabIdArg, client: clientArg }, annotations: webAction,
+    }, async ({ tabId, client }) => {
+      try { return result(await dispatch(method, tabId ? { tabId } : {}, client)); }
+      catch (error) { return errorResult(errorMessage(error)); }
+    });
+  }
+
+  registerExposedTool(server, "browser_scroll", {
+    description: "Scroll the page or a scrollable element. Pass only ref to bring that element into view; pass direction (with optional amount in pixels) or to=top/bottom to scroll the page, or the element given by ref when it scrolls on its own (a chat panel, a table). Returns the scroll position, whether the end was reached, and a fresh snapshot. " + EXTENSION_HINT,
+    inputSchema: {
+      ref: refArg.optional(),
+      direction: z.enum(["up", "down", "left", "right"]).optional().describe("Direction to scroll."),
+      amount: z.number().int().min(1).max(20_000).optional().describe("Pixels to scroll; defaults to about one screen."),
+      to: z.enum(["top", "bottom", "left", "right"]).optional().describe("Jump to an edge instead of scrolling by an amount."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: readOnlyOnce, // moves the view only; same "low" risk as the catalog
+  }, async ({ ref, direction, amount, to, tabId, client }) => {
+    try {
+      if (!ref && !direction && !to) throw new Error("Provide ref, direction, or to.");
+      if (direction && to) throw new Error("Use either direction or to, not both.");
+      return result(await dispatch("scroll", {
+        ...(ref ? { ref: normalizeRef(ref) } : {}),
+        ...(direction ? { direction } : {}),
+        ...(amount ? { amount } : {}),
+        ...(to ? { to } : {}),
+        ...(tabId ? { tabId } : {}),
+      }, client));
+    } catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_select_option", {
+    description: `Choose option(s) in a dropdown (<select>) by its snapshot ref. Match by option value or visible label; pass several values for a multi-select. Returns a fresh snapshot. ${EXTENSION_HINT}`,
+    inputSchema: {
+      ref: refArg,
+      values: z.array(z.string().min(1)).min(1).max(50).describe("Option values or labels to select."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: webAction,
+  }, async ({ ref, values, tabId, client }) => {
+    try { return result(await dispatch("select_option", { ref: normalizeRef(ref), values, ...(tabId ? { tabId } : {}) }, client)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_wait_for", {
+    description: "Wait until text appears on the page (text), disappears (textGone), or an element matching a CSS selector exists (selector), up to timeoutMs. Prefer this over a fixed browser_wait. Returns met=false with timedOut=true when the condition did not happen in time. " + EXTENSION_HINT,
+    inputSchema: {
+      text: z.string().min(1).optional().describe("Text that must appear (case-insensitive)."),
+      textGone: z.string().min(1).optional().describe("Text that must disappear (case-insensitive)."),
+      selector: z.string().min(1).max(500).optional().describe("CSS selector that must match a visible element."),
+      timeoutMs: z.number().int().min(100).max(30_000).optional().describe("Maximum wait in milliseconds, default 10000, at most 30000."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: readOnlyOnce,
+  }, async ({ text, textGone, selector, timeoutMs, tabId, client }) => {
+    try {
+      if (!text && !textGone && !selector) throw new Error("Provide text, textGone, or selector.");
+      const timeout = timeoutMs ?? 10_000;
+      return result(await dispatch("wait_for", {
+        ...(text ? { text } : {}),
+        ...(textGone ? { textGone } : {}),
+        ...(selector ? { selector } : {}),
+        timeoutMs: timeout,
+        ...(tabId ? { tabId } : {}),
+      }, client, timeout + 10_000));
+    } catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_get_text", {
+    description: "Read the readable content of the page (or of one element by ref) as compact Markdown: headings, paragraphs, lists, links, and tables. Much smaller than a snapshot when you only need to read; use browser_snapshot when you need refs to act on. " + EXTENSION_HINT,
+    inputSchema: {
+      ref: refArg.optional(),
+      maxChars: z.number().int().min(500).max(100_000).optional().describe("Maximum characters to return, default 20000."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: readOnly,
+  }, async ({ ref, maxChars, tabId, client }) => {
+    try {
+      return result(await dispatch("get_text", {
+        ...(ref ? { ref: normalizeRef(ref) } : {}),
+        ...(maxChars ? { maxChars } : {}),
+        ...(tabId ? { tabId } : {}),
+      }, client));
+    } catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_list_credentials", {
+    description: "List website accounts saved by the user for browser automation: name, label, allowed domains, and username (masked when the user hid it). Passwords are never shown. Use the name with browser_fill_credential. " + EXTENSION_HINT,
+    inputSchema: {}, annotations: readOnly,
+  }, async () => {
+    try { return result({ credentials: listCredentialsForModel() }); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_fill_credential", {
+    description: "Fill a saved account into a login form without seeing its secrets: the browser extension types the password into the password field (ref) and, when usernameRef is given, the username into that field. It only works on the account's allowed domains and only into a real password field. You get back which fields were filled, never the values. Optionally submits the form. " + EXTENSION_HINT,
+    inputSchema: {
+      credential: z.string().min(1).max(64).describe("Account name from browser_list_credentials."),
+      ref: refArg.describe("Snapshot ref of the password field."),
+      usernameRef: refArg.optional().describe("Snapshot ref of the username/email field, when the form has one."),
+      submit: z.boolean().optional().describe("Submit the form after filling."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: webAction,
+  }, async ({ credential, ref, usernameRef, submit, tabId, client }) => {
+    try {
+      const account = resolveCredentialForFill(credential);
+      if (usernameRef && !account.username) throw new Error(`Akun "${account.name}" tidak punya username tersimpan.`);
+      // The secret goes to the extension only; the reply carries no values.
+      return result(await dispatch("fill_credential", {
+        credential: account.name,
+        ref: normalizeRef(ref),
+        ...(usernameRef ? { usernameRef: normalizeRef(usernameRef) } : {}),
+        ...(submit ? { submit: true } : {}),
+        ...(tabId ? { tabId } : {}),
+        domains: account.domains,
+        maskUsername: account.hideUsername,
+        secret: { password: account.password, ...(usernameRef ? { username: account.username } : {}) },
+      }, client));
+    } catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "browser_wait", {
+    description: `Wait in the browser for a bounded duration, for example while a page loads or an animation finishes. ${EXTENSION_HINT}`,
+    inputSchema: {
+      ms: z.number().int().min(0).max(60_000).describe("Milliseconds to wait, at most 60000."),
+      client: clientArg,
+    }, annotations: readOnlyOnce,
+  }, async ({ ms, client }) => {
+    try { return result(await dispatch("wait", { ms }, client, ms + 10_000)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+}

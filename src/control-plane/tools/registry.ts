@@ -13,6 +13,7 @@ export type ToolRisk = "low" | "medium" | "high" | "isolated";
 export type ToolCategory =
   | "system_diagnostics"
   | "desktop_automation"
+  | "browser_automation"
   | "files_search"
   | "code_development"
   | "terminal_execution"
@@ -30,6 +31,8 @@ export type ToolCatalogEntry = {
   section: PermissionSection;
   permission: PermissionMode;
   permissionOverride: PermissionMode | null;
+  /** Built-in per-tool default used when there is no override (see permissions.ts). */
+  defaultPermission: PermissionMode | null;
   sectionPermission: PermissionMode;
   customRule: CustomPermissionRule;
   inputFields: InputField[];
@@ -43,6 +46,7 @@ const staticTools: Omit<
   | "section"
   | "permission"
   | "permissionOverride"
+  | "defaultPermission"
   | "sectionPermission"
   | "customRule"
   | "sectionCustomRule"
@@ -196,6 +200,26 @@ const staticTools: Omit<
     "low",
     "Use GitHub CLI for repository, issue, pull request, and workflow queries.",
   ],
+  ["browser_tab_list", "Browser", "low", "List open tabs in the browser connected through the Toolsmith extension."],
+  ["browser_tab_new", "Browser", "high", "Open a new tab in the connected browser, optionally at a URL."],
+  ["browser_tab_close", "Browser", "medium", "Close a tab in the connected browser by id."],
+  ["browser_tab_select", "Browser", "medium", "Make a tab in the connected browser the active tab."],
+  ["browser_navigate", "Browser", "high", "Navigate a tab in the connected browser to a URL."],
+  ["browser_snapshot", "Browser", "low", "Capture an accessibility-style snapshot of the page."],
+  ["browser_click", "Browser", "high", "Click a page element by its snapshot ref."],
+  ["browser_type", "Browser", "high", "Type text into a page element by its snapshot ref."],
+  ["browser_press_key", "Browser", "high", "Press a keyboard key in the connected browser page."],
+  ["browser_screenshot", "Browser", "low", "Capture a PNG screenshot of the visible tab."],
+  ["browser_wait", "Browser", "low", "Wait in the connected browser for a bounded duration."],
+  ["browser_back", "Browser", "medium", "Go back one page in the tab history of the connected browser."],
+  ["browser_forward", "Browser", "medium", "Go forward one page in the tab history of the connected browser."],
+  ["browser_reload", "Browser", "medium", "Reload the page in the connected browser."],
+  ["browser_scroll", "Browser", "low", "Scroll the page or a scrollable element, or bring an element into view."],
+  ["browser_select_option", "Browser", "high", "Choose option(s) in a dropdown by its snapshot ref."],
+  ["browser_wait_for", "Browser", "low", "Wait until text appears or disappears, or a CSS selector matches."],
+  ["browser_get_text", "Browser", "low", "Read the page or an element as compact Markdown."],
+  ["browser_list_credentials", "Browser", "low", "List saved website accounts (names, domains, usernames; never passwords)."],
+  ["browser_fill_credential", "Browser", "high", "Fill a saved account into a login form without exposing its secrets."],
 ].map(([name, group, risk, description]) => ({
   name,
   group,
@@ -208,6 +232,7 @@ function categoryForTool(name: string): ToolCategory {
     return "system_diagnostics";
   if (/^(window_|app_list|mouse_|keyboard_|screenshot$)/.test(name))
     return "desktop_automation";
+  if (name.startsWith("browser_")) return "browser_automation";
   if (["fs_find", "fs_grep", "read", "glob", "grep", "find"].includes(name))
     return "files_search";
   if (["edit", "write", "ast_grep", "ast_edit", "lsp", "debug"].includes(name))
@@ -244,6 +269,7 @@ export async function getToolCatalog(): Promise<ToolCatalogEntry[]> {
       | "section"
       | "permission"
       | "permissionOverride"
+      | "defaultPermission"
       | "sectionPermission"
       | "customRule"
       | "sectionCustomRule"

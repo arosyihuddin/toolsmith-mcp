@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import BrandMark from "../lib/components/BrandMark.svelte";
+  import AdminApp from "../lib/admin/AdminApp.svelte";
 
   type AdminSession = { configured: boolean; authenticated: boolean; username?: string; csrfToken: string };
   let session = $state<AdminSession | null>(null);
@@ -16,8 +17,6 @@
   let publicUrl = $state("");
   let showPassword = $state(false);
   let showConfirmPassword = $state(false);
-  let apiToken = $state("");
-  let tokenVisible = $state(false);
 
   onMount(() => {
     void loadSession();
@@ -81,62 +80,11 @@
     if (ok) password = "";
   }
 
-  async function loadToken() {
-    error = "";
-    try {
-      const response = await fetch("/admin/token", { cache: "no-store", credentials: "same-origin", headers: { accept: "application/json" } });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "Gagal mengambil API token.");
-      apiToken = result.token;
-      tokenVisible = true;
-    } catch (reason) { error = reason instanceof Error ? reason.message : "Terjadi kesalahan."; }
-  }
-
-  async function rotateToken() {
-    if (!session) return;
-    busy = true; error = ""; notice = "";
-    try {
-      const response = await fetch("/admin/token", {
-        method: "POST", credentials: "same-origin", cache: "no-store",
-        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-        body: new URLSearchParams({ _csrf: session.csrfToken })
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "Gagal membuat token baru.");
-      apiToken = result.token; tokenVisible = true; showToast("API token baru berhasil dibuat. Simpan sekarang.");
-    } catch (reason) { error = reason instanceof Error ? reason.message : "Terjadi kesalahan."; }
-    finally { busy = false; }
-  }
-
   async function logout() {
     const ok = await postForm("/admin/logout", {});
-    if (ok) { apiToken = ""; tokenVisible = false; showToast("Anda telah logout."); }
+    if (ok) showToast("Anda telah logout.");
   }
 
-  async function copyToken() {
-    if (!apiToken) return;
-    try {
-      if (navigator.clipboard?.writeText && window.isSecureContext) {
-        await navigator.clipboard.writeText(apiToken);
-      } else {
-        const textarea = document.createElement("textarea");
-        textarea.value = apiToken;
-        textarea.setAttribute("readonly", "");
-        textarea.style.position = "fixed";
-        textarea.style.opacity = "0";
-        textarea.style.pointerEvents = "none";
-        document.body.appendChild(textarea);
-        textarea.select();
-        const copied = document.execCommand("copy");
-        textarea.remove();
-        if (!copied) throw new Error("copy_failed");
-      }
-      error = "";
-      showToast("API token disalin.");
-    } catch {
-      error = "Gagal menyalin token. Browser mungkin memblokir akses clipboard.";
-    }
-  }
 </script>
 
 <svelte:head>
@@ -144,6 +92,9 @@
   <meta name="description" content="Manage your Toolsmith MCP server securely." />
 </svelte:head>
 
+{#if !loading && session?.authenticated}
+  <AdminApp username={session.username ?? ""} csrfToken={session.csrfToken} {busy} onlogout={logout} ontoast={showToast} />
+{:else}
 <div class="min-h-screen bg-canvas p-3 text-fg sm:p-5 lg:p-8">
   <main class="mx-auto grid min-h-[calc(100vh-1.5rem)] w-full max-w-6xl overflow-hidden rounded-2xl border border-line bg-surface shadow-card sm:min-h-[calc(100vh-2.5rem)] lg:min-h-[calc(100vh-4rem)] lg:grid-cols-2">
     <section class="relative hidden flex-col justify-between overflow-hidden border-r border-line bg-surface-raised p-10 lg:flex xl:p-14">
@@ -219,22 +170,12 @@
             {#if error}<p class="rounded-lg border border-danger/20 bg-danger/5 px-3 py-2.5 text-sm text-danger" role="alert">{error}</p>{/if}
             <button type="submit" disabled={busy} class="w-full rounded-lg bg-accent px-4 py-3 text-sm font-medium text-accent-fg transition hover:bg-accent-hover disabled:cursor-wait disabled:opacity-55">{busy?"Memverifikasi...":"Masuk"}</button>
           </form>
-        {:else}
-          <div class="mb-8">
-            <p class="mb-3 text-xs font-medium uppercase tracking-[.16em] text-fg-subtle">Server settings</p>
-            <h2 class="text-2xl font-semibold tracking-tight">Toolsmith siap digunakan</h2>
-            <p class="mt-2 text-sm leading-6 text-fg-subtle">Administrator: <span class="font-medium text-fg">{session.username}</span></p>
-          </div>
-          <div class="rounded-xl border border-line bg-surface-raised p-4">
-            <div class="flex items-center justify-between gap-3"><div><h3 class="text-sm font-semibold">API token</h3><p class="mt-1 text-xs text-fg-subtle">Token autentikasi untuk koneksi MCP.</p></div><button class="rounded-md border border-line px-3 py-2 text-xs font-medium text-fg-muted transition hover:bg-surface-hover hover:text-fg" onclick={loadToken}>Tampilkan</button></div>
-            {#if tokenVisible}<div class="mt-4 break-all rounded-lg border border-line bg-canvas p-3 font-mono text-xs text-fg-muted">{apiToken}</div><div class="mt-3 flex flex-wrap gap-2"><button class="rounded-md border border-line px-3 py-2 text-xs font-medium transition hover:bg-surface-hover" onclick={copyToken}>Copy token</button><button class="rounded-md border border-line px-3 py-2 text-xs font-medium transition hover:bg-surface-hover disabled:opacity-50" onclick={rotateToken} disabled={busy}>Generate baru</button></div>{/if}
-          </div>
-          {#if error}<p class="mt-4 rounded-lg border border-danger/20 bg-danger/5 px-3 py-2.5 text-sm text-danger" role="alert">{error}</p>{/if}
-          <button class="mt-6 w-full rounded-lg border border-line px-4 py-2.5 text-sm transition hover:bg-surface-hover" onclick={logout} disabled={busy}>Logout</button>
         {/if}
-        {#if notice}<div class="fixed bottom-5 right-5 z-50 flex max-w-[calc(100vw-2.5rem)] items-center gap-2 rounded-xl border border-success/20 bg-surface-raised px-4 py-3 text-sm text-fg shadow-card" role="status" aria-live="polite"><span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-success/10 text-success">✓</span><span>{notice}</span></div>{/if}
+
         <p class="mt-8 border-t border-line pt-5 text-center text-xs text-fg-faint">Secure administrator access</p>
       </div>
     </section>
   </main>
 </div>
+{/if}
+{#if notice}<div class="fixed bottom-5 right-5 z-50 flex max-w-[calc(100vw-2.5rem)] items-center gap-2 rounded-xl border border-success/20 bg-surface-raised px-4 py-3 text-sm text-fg shadow-card" role="status" aria-live="polite"><span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-success/10 text-success">✓</span><span>{notice}</span></div>{/if}

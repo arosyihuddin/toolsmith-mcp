@@ -5,14 +5,29 @@ import { handleOAuthRequest, isOAuthEndpoint } from "./modules/auth/http";
 import { handleDashboardRequest } from "./modules/dashboard";
 import { createServer } from "./modules/mcp/server";
 import { terminalManager } from "./modules/terminal";
+import { browserClientManager } from "./modules/browser";
 import { upstreamManager } from "./modules/mcp/upstream/manager.js";
 import { stopAllTunnels } from "./modules/tunnels/manager";
 import { authorizeHttpRequest } from "./modules/auth/http-auth";
-import { config } from "./lib/config";
+import { config, configFilePath } from "./lib/config";
+import { migrateConfigFile } from "./lib/config-migrate";
 import { logger } from "./lib/logger";
+
+type SocketData =
+  | { kind: "terminal"; terminalId: string }
+  | { kind: "browser"; request: Request };
 
 /** Compose and start the MCP transports and the Toolsmith HTTP application. */
 export async function startApplication() {
+  if (config.nodeEnv !== "test") {
+    try {
+      const result = migrateConfigFile(configFilePath);
+      if (result.changed) logger.info({ config: configFilePath, migrations: result.migrations }, "Toolsmith config upgraded");
+    } catch (error) {
+      // Never block startup: the old key name keeps working without the rename.
+      logger.warn({ config: configFilePath, err: String(error) }, "Toolsmith config upgrade skipped");
+    }
+  }
   await mkdir(config.defaultCwd, { recursive: true });
 
   const server = await createServer();
@@ -37,6 +52,12 @@ export async function startApplication() {
         const url = new URL(request.url);
         if (isOAuthEndpoint(url.pathname)) return handleOAuthRequest(request);
 
+        if (url.pathname === "/browser/ws" && request.method === "GET") {
+          // The extension authenticates with its token in the first WebSocket message.
+          if (httpServer?.upgrade(request, { data: { kind: "browser", request } })) return;
+          return new Response("WebSocket upgrade failed", { status: 400 });
+        }
+
         const authorization = await authorizeHttpRequest(request, url.pathname === config.httpPath);
         if (authorization.failure) return authorization.failure;
 
@@ -47,7 +68,7 @@ export async function startApplication() {
         if (url.pathname === "/api/terminal/socket" && request.method === "GET") {
           const terminalId = url.searchParams.get("id");
           if (!terminalId || !terminalManager.get(terminalId)) return new Response("Unknown terminal", { status: 404 });
-          if (httpServer?.upgrade(request, { data: { terminalId } })) return;
+          if (httpServer?.upgrade(request, { data: { kind: "terminal", terminalId } })) return;
           return new Response("WebSocket upgrade failed", { status: 400 });
         }
 
@@ -55,19 +76,32 @@ export async function startApplication() {
       },
       websocket: {
         open(ws) {
-          const terminalId = (ws.data as { terminalId: string }).terminalId;
-          terminalManager.attach(ws as Bun.ServerWebSocket<{ terminalId: string }>, terminalId);
+          const data = ws.data as SocketData;
+          if (data.kind === "browser") {
+            browserClientManager.attach(ws, data.request);
+            return;
+          }
+          terminalManager.attach(ws as Bun.ServerWebSocket<{ terminalId: string }>, data.terminalId);
         },
         message(ws, message) {
+          const data = ws.data as SocketData;
+          if (data.kind === "browser") {
+            void browserClientManager.handleMessage(ws, message);
+            return;
+          }
           try {
             const payload = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
-            const terminalId = (ws.data as { terminalId: string }).terminalId;
             if (payload.type === "ping") ws.send(JSON.stringify({ type: "pong", time: payload.time }));
-            else if (payload.type === "input" && typeof payload.data === "string") terminalManager.input(terminalId, payload.data);
-            else if (payload.type === "resize") terminalManager.resize(terminalId, Number(payload.cols), Number(payload.rows));
+            else if (payload.type === "input" && typeof payload.data === "string") terminalManager.input(data.terminalId, payload.data);
+            else if (payload.type === "resize") terminalManager.resize(data.terminalId, Number(payload.cols), Number(payload.rows));
           } catch {}
         },
         close(ws) {
+          const data = ws.data as SocketData;
+          if (data.kind === "browser") {
+            browserClientManager.handleClose(ws);
+            return;
+          }
           terminalManager.detach(ws as Bun.ServerWebSocket<{ terminalId: string }>);
         },
         idleTimeout: 0,
@@ -90,6 +124,7 @@ export async function startApplication() {
       await stopAllTunnels();
       await closeMcpHttpSessions();
       await terminalManager.disposeAll();
+      browserClientManager.disposeAll();
       await upstreamManager.disposeAll();
       await server.close();
     })();

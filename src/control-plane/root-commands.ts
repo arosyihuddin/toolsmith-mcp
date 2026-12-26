@@ -1,4 +1,5 @@
 import { accessSync, constants, realpathSync } from "node:fs";
+import { encryptionKeyBytes, isEncryptionKeyConfigured } from "../lib/encryption-key.js";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -19,12 +20,7 @@ type StoredRootConfig = {
 const KEY = "root-command-config";
 
 function encryptionKey(): Buffer {
-  const value = process.env.TOOLSMITH_SUDO_ENCRYPTION_KEY;
-  if (!value || value.length < 32)
-    throw new Error(
-      "TOOLSMITH_SUDO_ENCRYPTION_KEY harus diatur (minimal 32 karakter) sebelum menyimpan password sudo.",
-    );
-  return Buffer.from(value, "utf8").subarray(0, 32);
+  return encryptionKeyBytes("menyimpan password sudo");
 }
 function encrypt(value: string): string {
   const iv = randomBytes(12);
@@ -166,11 +162,10 @@ function resolveTrustedCommand(input: string): string {
 }
 export function getRootCommandConfig() {
   const value = readStored();
-  const key = process.env.TOOLSMITH_SUDO_ENCRYPTION_KEY;
   return {
     rules: value.rules,
     passwordConfigured: Boolean(value.encryptedPassword),
-    encryptionConfigured: Boolean(key && key.length >= 32),
+    encryptionConfigured: isEncryptionKeyConfigured(),
   };
 }
 export function saveRootCommandConfig(input: {

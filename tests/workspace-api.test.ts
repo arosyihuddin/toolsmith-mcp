@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, symlinkSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,13 +7,14 @@ import { join } from "node:path";
 let handle: (request: Request) => Promise<Response>;
 const sandbox = `.toolsmith-test-${process.pid}`;
 const dataDir = mkdtempSync(join(tmpdir(), "toolsmith-db-"));
+const outsideDir = mkdtempSync(join(tmpdir(), "toolsmith-outside-"));
 
 const call = async (method: string, path: string, body?: unknown) => {
   const response = await handle(
     new Request(`http://localhost${path}`, {
       method,
-      headers: body ? { "content-type": "application/json" } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
+      headers: body === undefined ? undefined : { "content-type": typeof body === "string" ? "text/plain" : "application/json" },
+      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
     }),
   );
   return { status: response.status, data: (await response.json().catch(() => null)) as any };
@@ -30,6 +31,7 @@ beforeAll(async () => {
 afterAll(() => {
   rmSync(join(homedir(), sandbox), { recursive: true, force: true });
   rmSync(dataDir, { recursive: true, force: true });
+  rmSync(outsideDir, { recursive: true, force: true });
 });
 
 describe("workspace api", () => {
@@ -65,6 +67,44 @@ describe("workspace api", () => {
     expect(info.data.children).toBe(1);
     expect((await call("DELETE", `/api/workspace?path=${encodeURIComponent(`${sandbox}/sub`)}`)).status).toBe(200);
     expect(existsSync(join(homedir(), sandbox, "sub"))).toBe(false);
+  });
+
+  test("expands home shorthand while retaining the home-directory boundary", async () => {
+    const file = join(homedir(), sandbox, "home-path.txt");
+    writeFileSync(file, "home shorthand works");
+    const response = await call("GET", `/api/workspace/file?path=${encodeURIComponent(`~/${sandbox}/home-path.txt`)}`);
+    expect(response.status).toBe(200);
+    expect(response.data.content).toBe("home shorthand works");
+    const preview = await handle(new Request(`http://localhost/api/workspace/preview?path=${encodeURIComponent(`~/${sandbox}/home-path.txt`)}`));
+    expect(preview.status).toBe(200);
+    expect(await preview.text()).toBe("home shorthand works");
+    const download = await handle(new Request(`http://localhost/api/workspace/download?path=${encodeURIComponent(`~/${sandbox}/home-path.txt`)}`));
+    expect(download.status).toBe(200);
+    expect(await download.text()).toBe("home shorthand works");
+    expect((await call("GET", `/api/workspace/stat?path=${encodeURIComponent("~/../../etc")}`)).status).toBe(400);
+  });
+
+  test("blocks symlink traversal outside home for reads, listings, and writes", async () => {
+    const outsideFile = join(outsideDir, "secret.txt");
+    writeFileSync(outsideFile, "do not modify");
+    const link = join(homedir(), sandbox, "outside-link");
+    symlinkSync(outsideDir, link, "dir");
+
+    expect((await call("GET", `/api/workspace?path=${encodeURIComponent(sandbox)}`)).data.items.some((item: { name: string }) => item.name === "outside-link")).toBe(false);
+    expect((await call("GET", `/api/workspace/stat?path=${encodeURIComponent(`${sandbox}/outside-link`)}`)).status).toBe(400);
+    expect((await call("GET", `/api/workspace/file?path=${encodeURIComponent(`${sandbox}/outside-link/secret.txt`)}`)).status).toBe(400);
+    expect((await call("PUT", `/api/workspace/file?path=${encodeURIComponent(`${sandbox}/outside-link/secret.txt`)}`, "replacement")).status).toBe(400);
+    expect(readFileSync(outsideFile, "utf8")).toBe("do not modify");
+  });
+
+  test("rejects symlink leaves instead of treating them as ordinary files", async () => {
+    const outsideFile = join(outsideDir, "leaf.txt");
+    writeFileSync(outsideFile, "outside leaf");
+    symlinkSync(outsideFile, join(homedir(), sandbox, "leaf-link"));
+
+    expect((await call("GET", `/api/workspace/download?path=${encodeURIComponent(`${sandbox}/leaf-link`)}`)).status).toBe(400);
+    expect((await call("POST", "/api/workspace/duplicate", { path: `${sandbox}/leaf-link` })).status).toBe(400);
+    expect(readFileSync(outsideFile, "utf8")).toBe("outside leaf");
   });
 
   test("rejects traversal", async () => {

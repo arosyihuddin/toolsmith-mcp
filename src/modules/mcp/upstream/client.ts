@@ -10,7 +10,7 @@ import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { UpstreamServerConfig, UpstreamToolInfo } from "./types.js";
+import { commandSearchDirs, UpstreamFailure, type UpstreamServerConfig, type UpstreamToolInfo } from "./types.js";
 
 export interface UpstreamCallResult {
   content: Array<{ type: string; text?: string; [key: string]: unknown }>;
@@ -123,7 +123,12 @@ export async function connectUpstream(
       const transport = new StdioClientTransport({
         command: config.command,
         args,
-        env: { ...getDefaultEnvironment(), ...config.env },
+        env: {
+          ...getDefaultEnvironment(),
+          ...config.env,
+          // Ensure /usr/bin/env node can resolve Node under older systemd units.
+          PATH: [...new Set([config.env.PATH, ...commandSearchDirs()])].filter((entry): entry is string => Boolean(entry)).join(":"),
+        },
         cwd: config.cwd,
         // FigCraft prints a startup banner to stderr; keep it out of
         // Toolsmith's logs. Upstream failures still surface as errors.
@@ -183,6 +188,11 @@ export async function connectUpstream(
     };
   } catch (error) {
     await closeHalfOpen();
-    throw describeUpstreamError(config, error);
+    const described = describeUpstreamError(config, error);
+    if (/timed out|timeout/i.test(described.message))
+      throw new UpstreamFailure(described.message, "timeout", { cause: error });
+    const raw = error instanceof Error ? error.message : String(error);
+    const spawnFailure = /spawn|executable|enoent|eacces/i.test(raw);
+    throw new UpstreamFailure(described.message, spawnFailure ? "spawn" : "handshake", { cause: error });
   }
 }

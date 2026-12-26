@@ -21,7 +21,7 @@ import {
   updateServer,
 } from "../mcp/upstream/store.js";
 import { exposedToolName, riskForTool } from "../mcp/upstream/naming.js";
-import { validateUpstreamServerInput } from "../mcp/upstream/types.js";
+import { UpstreamFailure, validateUpstreamServerInput } from "../mcp/upstream/types.js";
 
 function noStore(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
@@ -44,7 +44,12 @@ export async function handleUpstreamApi(request: Request, url: URL): Promise<Res
   const testMatch = url.pathname.match(/^\/api\/upstream\/([^/]+)\/test$/);
   if (testMatch && request.method === "POST") {
     try {
-      const body: unknown = await request.json();
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch (error) {
+        throw new UpstreamFailure("Request body must be valid JSON", "validation", { cause: error });
+      }
       const { config, authSecret } = validateUpstreamServerInput(body);
       const connection = await connectUpstream(config, { authSecret });
       try {
@@ -56,7 +61,7 @@ export async function handleUpstreamApi(request: Request, url: URL): Promise<Res
         await connection.close();
       }
     } catch (error) {
-      return errorResponse(error, error instanceof Error && /must be|Unknown|Invalid/i.test(error.message) ? 400 : 502);
+      return errorResponse(error, error instanceof UpstreamFailure ? error.httpStatus : 502);
     }
   }
 

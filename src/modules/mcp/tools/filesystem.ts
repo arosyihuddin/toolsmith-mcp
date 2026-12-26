@@ -10,7 +10,7 @@ const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: t
 
 export function registerFilesystemTools(server: McpServer) {
   registerExposedTool(server, "fs_find", {
-    description: "Search files and directories by pattern. Uses fd when available and a built-in fallback otherwise; read-only.",
+    description: "Search files and directories by pattern. Uses descriptor-relative traversal and refuses symbolic-link traversal; read-only.",
     inputSchema: {
       pattern: z.string().optional(), path: z.string().min(1).optional(),
       type: z.enum(["file", "directory", "both"]).optional().default("both"),
@@ -32,7 +32,7 @@ export function registerFilesystemTools(server: McpServer) {
   });
 
   registerExposedTool(server, "fs_grep", {
-    description: "Fast recursive content search using ripgrep. Suitable for large directory trees; read-only.",
+    description: "Recursive content search using ripgrep over pinned file descriptors; read-only.",
     inputSchema: {
       pattern: z.string().min(1), path: z.string().min(1).optional(), glob: z.string().min(1).optional(),
       hidden: z.boolean().optional().default(false), max_results: z.number().int().min(1).max(1000).optional().default(100),

@@ -13,6 +13,23 @@ export type UpstreamTransport = "stdio" | "streamable-http";
 export type UpstreamAuthType = "none" | "bearer" | "api-key";
 export type UpstreamServerStatus = "connected" | "down" | "disabled" | "error";
 
+export type UpstreamFailureKind = "validation" | "command-resolution" | "spawn" | "handshake" | "timeout";
+export class UpstreamFailure extends Error {
+  constructor(message: string, readonly kind: UpstreamFailureKind, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "UpstreamFailure";
+  }
+  get httpStatus(): number {
+    switch (this.kind) {
+      case "validation":
+      case "command-resolution": return 400;
+      case "timeout": return 504;
+      case "spawn":
+      case "handshake": return 502;
+    }
+  }
+}
+
 export interface UpstreamServerConfig {
   id: string;
   name: string;
@@ -101,14 +118,25 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
+/** Stable fnm installation paths; unlike multishell paths these survive logouts/reboots. */
+export function fnmNodeBinDirs(home = homedir()): string[] {
+  const root = join(home, ".local", "share", "fnm", "node-versions");
+  try {
+    return readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join(root, entry.name, "installation", "bin"))
+      .filter((dir) => {
+        try { return statSync(dir).isDirectory(); } catch { return false; }
+      });
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Directories searched for a bare command name, in order. process PATH
- * comes first, then the usual homes of runtimes on this machine — the
- * Toolsmith server process does not always inherit an interactive
- * shell's PATH (e.g. ~/.bun/bin is often missing), so those are added
- * explicitly. Directories under /tmp are skipped: Bun exposes a
- * throwaway `node` shim there (/tmp/bun-node-.../node) that must never
- * be picked up.
+ * comes first, followed by stable runtime installation paths and common
+ * user/system binary directories. Temporary Bun shims are excluded.
  */
 export function commandSearchDirs(): string[] {
   const home = homedir();
@@ -117,6 +145,7 @@ export function commandSearchDirs(): string[] {
     join(home, ".bun", "bin"),
     join(home, ".local", "bin"),
     join(home, ".toolsmith", "bin"),
+    ...fnmNodeBinDirs(home),
     "/usr/local/bin",
     "/usr/bin",
     "/bin",
@@ -147,8 +176,9 @@ export function resolveCommand(command: string): string {
     throw new Error("command must be a non-empty string for stdio transport");
   if (trimmed.startsWith("/")) {
     if (!isExecutableFile(trimmed))
-      throw new Error(
+      throw new UpstreamFailure(
         `command '${trimmed}' tidak ditemukan atau bukan executable — periksa path absolutnya`,
+        "command-resolution",
       );
     return trimmed;
   }
@@ -162,8 +192,9 @@ export function resolveCommand(command: string): string {
     const candidate = join(dir, trimmed);
     if (isExecutableFile(candidate)) return candidate;
   }
-  throw new Error(
+  throw new UpstreamFailure(
     `command '${trimmed}' tidak ditemukan di PATH — install dulu atau isi path absolut`,
+    "command-resolution",
   );
 }
 
@@ -206,11 +237,11 @@ function asAbsolutePaths(value: unknown, field: string): string[] {
  * invalid input. `authSecret` / `env` values are returned as-is here;
  * the store encrypts them before persisting.
  */
-export function validateUpstreamServerInput(input: unknown): {
+function validateUpstreamServerInputUnchecked(input: unknown): {
   config: UpstreamServerConfig;
   authSecret?: string;
 } {
-  if (!isRecord(input)) throw new Error("Upstream server must be an object");
+  if (!isRecord(input)) throw new UpstreamFailure("Upstream server must be an object", "validation");
   const name = input.name;
   if (typeof name !== "string" || name.trim().length === 0 || name.length > 120)
     throw new Error("name must be a non-empty string up to 120 characters");
@@ -291,4 +322,17 @@ export function validateUpstreamServerInput(input: unknown): {
     }
   }
   return { config: base, authSecret };
+}
+
+export function validateUpstreamServerInput(input: unknown): {
+  config: UpstreamServerConfig;
+  authSecret?: string;
+} {
+  try {
+    return validateUpstreamServerInputUnchecked(input);
+  } catch (error) {
+    if (error instanceof UpstreamFailure) throw error;
+    const message = error instanceof Error ? error.message : "Invalid upstream server configuration";
+    throw new UpstreamFailure(message, "validation", { cause: error });
+  }
 }

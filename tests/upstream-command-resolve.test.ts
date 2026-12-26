@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { accessSync, constants as fsConstants } from "node:fs";
 import {
   commandSearchDirs,
+  fnmNodeBinDirs,
   resolveCommand,
   validateUpstreamServerInput,
 } from "../src/modules/mcp/upstream/types.js";
@@ -39,6 +40,12 @@ describe("upstream command resolution", () => {
   test("rejects a relative path and an empty command", () => {
     expect(() => resolveCommand("./bun")).toThrow(/absolute path/);
     expect(() => resolveCommand("")).toThrow(/non-empty/);
+  });
+
+  test("includes stable fnm installation directories without multishell paths", () => {
+    const dirs = fnmNodeBinDirs();
+    expect(dirs.some((dir) => dir.includes("/.local/share/fnm/node-versions/") && dir.endsWith("/installation/bin"))).toBe(true);
+    expect(dirs.every((dir) => !dir.includes("multishell"))).toBe(true);
   });
 
   test("does not search through /tmp shims", () => {

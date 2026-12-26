@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, extname, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -8,14 +8,28 @@ import { config } from "../../../lib/config";
 import { registerExposedTool } from "./register";
 import { errorMessage, errorResult, result } from "./shared";
 import { registerManagedProcess, terminateProcessGroup } from "../../process";
+import { resolveWorkspacePath } from "../../../lib/workspace-path";
+import { assertSafePathWithinRoot, atomicWriteFile, walkPinnedFiles } from "../../../lib/secure-filesystem";
 
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const writeRisk = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;
 const base = resolve(config.defaultCwd);
 const stateDir = resolve(base, ".toolsmith");
-function workspacePath(path = ".") {
-  const target = resolve(base, path);
-  return target;
+function workspacePath(path = ".") { return resolveWorkspacePath(path, base); }
+
+const astLanguageByExtension: Record<string, string> = {
+  ".ts": "ts", ".tsx": "tsx", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+  ".py": "python", ".rs": "rust", ".go": "go", ".java": "java", ".kt": "kotlin", ".kts": "kotlin",
+  ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".hpp": "cpp",
+  ".cs": "csharp", ".css": "css", ".scss": "scss", ".html": "html", ".htm": "html",
+  ".json": "json", ".yaml": "yaml", ".yml": "yaml", ".sh": "bash", ".bash": "bash",
+  ".rb": "ruby", ".php": "php", ".swift": "swift", ".scala": "scala", ".lua": "lua",
+  ".dart": "dart", ".ex": "elixir", ".exs": "elixir", ".md": "markdown", ".toml": "toml",
+  ".vue": "html", ".svelte": "html", ".xml": "xml", ".sql": "sql", ".proto": "proto",
+  ".hcl": "hcl", ".tf": "hcl", ".graphql": "graphql", ".gql": "graphql", ".mts": "ts", ".cts": "ts",
+};
+function astLanguage(path: string, requested?: string): string | undefined {
+  return requested || astLanguageByExtension[extname(path).toLowerCase()];
 }
 function statePath(kind: string, sessionId?: string) {
   const key = createHash("sha256").update(sessionId || "default").digest("hex").slice(0, 24);
@@ -68,15 +82,18 @@ export function registerExtendedTools(server: McpServer) {
     description: "Find files matching a glob pattern such as src/**/*.ts from the supplied path.",
     inputSchema: { pattern: z.string().min(1), path: z.string().optional(), include_hidden: z.boolean().optional().default(false), max_results: z.number().int().min(1).max(1000).optional().default(200) },
     annotations: readOnly,
-  }, async ({ pattern, path, include_hidden, max_results }) => {
+  }, async ({ pattern, path, include_hidden, max_results }, extra) => {
     try {
       const root = workspacePath(path);
+      await assertSafePathWithinRoot(root, "/");
       const glob = new Bun.Glob(pattern);
       const matches: string[] = [];
-      for await (const item of glob.scan({ cwd: root, onlyFiles: true, dot: include_hidden })) {
-        matches.push(item);
-        if (matches.length >= max_results) break;
-      }
+      await walkPinnedFiles(root, "/", { includeHidden: include_hidden, signal: extra.signal, concurrency: 4 }, async (file) => {
+        if (glob.match(file.relativePath) || glob.match(basename(file.relativePath))) {
+          matches.push(file.relativePath);
+          if (matches.length >= max_results) return false;
+        }
+      });
       return result({ pattern, path: root, matches, truncated: matches.length >= max_results });
     } catch (error) { return errorResult(errorMessage(error)); }
   });
@@ -162,29 +179,39 @@ export function registerExtendedTools(server: McpServer) {
     annotations: readOnly,
   }, async ({ pattern, path, language, max_results }, extra) => {
     try {
-      const args = ["run", "--pattern", pattern, "--json=compact", "--color", "never"];
-      if (language) args.push("--lang", language);
-      args.push(workspacePath(path));
-      let output;
-      try { output = await run("ast-grep", args, base, 15000, undefined, extra.signal); }
-      catch (error) { if (!String(error).includes("ENOENT")) throw error; output = await run("sg", args, base, 15000, undefined, extra.signal); }
-      if (output.stdoutTruncated) {
-        return errorResult("ast-grep output exceeded the 1000000-byte safety limit; narrow the pattern or search path and try again.");
-      }
-      let parsed: unknown;
-      try { parsed = JSON.parse(output.stdout); }
-      catch {
-        return errorResult(output.stderr || output.stdout || `ast-grep returned exit code ${output.code} without valid JSON output.`);
-      }
-      if (!Array.isArray(parsed)) {
-        return errorResult(`ast-grep returned an unexpected JSON response (exit code ${output.code}).`);
-      }
-      // ast-grep may exit with code 1 when there are no matches. A valid JSON
-      // array is authoritative, so preserve [] instead of surfacing stderr warnings.
-      if (output.code !== 0 && parsed.length > 0) {
-        return errorResult(output.stderr || `ast-grep failed with exit code ${output.code}.`);
-      }
-      return result({ pattern, matches: parsed.slice(0, max_results), truncated: false });
+      const searchPath = workspacePath(path);
+      await assertSafePathWithinRoot(searchPath, "/");
+      const matches: unknown[] = [];
+      const stderrParts = new Set<string>();
+      let failure: string | undefined;
+
+      await walkPinnedFiles(searchPath, "/", { signal: extra.signal, concurrency: 4 }, async (file) => {
+        const fileLanguage = astLanguage(file.displayPath, language);
+        if (!fileLanguage) return;
+        const source = (await file.handle.readFile()).toString("utf8");
+        const args = ["run", "--pattern", pattern, "--lang", fileLanguage, "--stdin", "--json=compact", "--color", "never"];
+        let output;
+        try { output = await run("ast-grep", args, "/", 15000, source, extra.signal); }
+        catch (error) {
+          if (!String(error).includes("ENOENT")) throw error;
+          output = await run("sg", args, "/", 15000, source, extra.signal);
+        }
+        if (output.stdoutTruncated) { failure = "ast-grep output exceeded the 1000000-byte safety limit; narrow the pattern or search path and try again."; return; }
+        let parsed: unknown;
+        try { parsed = JSON.parse(output.stdout); }
+        catch { failure = output.stderr || output.stdout || `ast-grep returned exit code ${output.code} without valid JSON output.`; return; }
+        if (!Array.isArray(parsed)) { failure = `ast-grep returned an unexpected JSON response (exit code ${output.code}).`; return; }
+        if (output.code !== 0 && parsed.length > 0) { failure = output.stderr || `ast-grep failed with exit code ${output.code}.`; return; }
+        if (output.stderr.trim()) stderrParts.add(output.stderr.trim());
+        for (const item of parsed) {
+          if (item && typeof item === "object") matches.push({ ...item, file: file.displayPath });
+          if (matches.length >= max_results) return false;
+        }
+      });
+
+      if (failure) return errorResult(failure);
+      const stderr = [...stderrParts].join("\n");
+      return result({ pattern, matches: matches.slice(0, max_results), truncated: false, ...(stderr ? { stderr } : {}) });
     } catch (error) { return errorResult("ast_grep unavailable or failed: " + errorMessage(error)); }
   });
 
@@ -194,15 +221,68 @@ export function registerExtendedTools(server: McpServer) {
     annotations: writeRisk,
   }, async ({ pattern, rewrite, path, language, dry_run }, extra) => {
     try {
-      const args = ["run", "--pattern", pattern, "--rewrite", rewrite];
-      if (language) args.push("--lang", language);
-      if (dry_run) args.push("--json=compact");
-      else args.push("--update-all");
-      let output;
-      try { output = await run("ast-grep", args, base, 15000); }
-      catch (error) { if (!String(error).includes("ENOENT")) throw error; output = await run("sg", args, base, 15000); }
-      if (output.code !== 0) return errorResult(output.stderr || output.stdout || "ast-grep rewrite failed.");
-      return result({ dry_run, output: output.stdout, stderr: output.stderr, note: dry_run ? "Preview only; no file changes were requested." : "Review the diff and run tests after rewriting." });
+      const editPath = workspacePath(path);
+      await assertSafePathWithinRoot(editPath, "/");
+      const matches: unknown[] = [];
+      const stderrParts = new Set<string>();
+      let applied = 0;
+      let failure: string | undefined;
+
+      await walkPinnedFiles(editPath, "/", { signal: extra.signal, concurrency: 4 }, async (file) => {
+        const fileLanguage = astLanguage(file.displayPath, language);
+        if (!fileLanguage) return;
+        const original = await file.handle.readFile();
+        const args = ["run", "--pattern", pattern, "--rewrite", rewrite, "--lang", fileLanguage, "--stdin", "--json=compact"];
+        let output;
+        try { output = await run("ast-grep", args, "/", 15000, original.toString("utf8"), extra.signal); }
+        catch (error) {
+          if (!String(error).includes("ENOENT")) throw error;
+          output = await run("sg", args, "/", 15000, original.toString("utf8"), extra.signal);
+        }
+        if (output.stdoutTruncated) { failure = "ast-grep output exceeded the 1000000-byte safety limit; narrow the pattern or search path and try again."; return; }
+        let parsed: unknown;
+        try { parsed = JSON.parse(output.stdout); }
+        catch { failure = output.stderr || output.stdout || `ast-grep returned exit code ${output.code} without valid JSON output.`; return; }
+        if (!Array.isArray(parsed)) { failure = `ast-grep returned an unexpected JSON response (exit code ${output.code}).`; return; }
+        if (output.code !== 0 && parsed.length > 0) { failure = output.stderr || `ast-grep failed with exit code ${output.code}.`; return; }
+        if (output.stderr.trim()) stderrParts.add(output.stderr.trim());
+        for (const item of parsed) {
+          if (item && typeof item === "object") matches.push({ ...item, file: file.displayPath });
+        }
+        if (parsed.length === 0) return;
+        if (dry_run) return;
+
+        const replacements = parsed.map((item) => {
+          if (!item || typeof item !== "object") throw new Error("ast-grep returned an invalid replacement record");
+          const record = item as { replacement?: unknown; replacementOffsets?: { start?: unknown; end?: unknown } };
+          const start = record.replacementOffsets?.start;
+          const end = record.replacementOffsets?.end;
+          if (typeof record.replacement !== "string" || !Number.isInteger(start) || !Number.isInteger(end)) {
+            throw new Error("ast-grep returned invalid replacement offsets");
+          }
+          if ((start as number) < 0 || (end as number) < (start as number) || (end as number) > original.byteLength) {
+            throw new Error("ast-grep returned replacement offsets outside the source file");
+          }
+          return { start: start as number, end: end as number, replacement: Buffer.from(record.replacement, "utf8") };
+        }).sort((a, b) => b.start - a.start);
+
+        let updated = original;
+        for (const replacement of replacements) {
+          updated = Buffer.concat([updated.subarray(0, replacement.start), replacement.replacement, updated.subarray(replacement.end)]);
+        }
+        if (!updated.equals(original)) {
+          await atomicWriteFile(file.writePath, updated, file.info);
+          applied += replacements.length;
+        }
+      });
+
+      if (failure) return errorResult(failure);
+      if (dry_run && matches.length === 0) return errorResult("ast-grep found no matches.");
+      if (!dry_run && applied === 0) return errorResult("ast-grep found no applicable rewrites.");
+      const output = dry_run ? JSON.stringify(matches) : "";
+      const stderr = [...stderrParts].join("\n");
+      const finalStderr = dry_run ? stderr : [stderr, applied ? `Applied ${applied} changes` : ""].filter(Boolean).join("\n");
+      return result({ dry_run, output, stderr: finalStderr, note: dry_run ? "Preview only; no file changes were requested." : "Review the diff and run tests after rewriting." });
     } catch (error) { return errorResult("ast_edit unavailable or failed: " + errorMessage(error)); }
   });
 

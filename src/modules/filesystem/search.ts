@@ -1,5 +1,8 @@
-import { access, readdir } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { open, readdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { basename, join, relative, resolve } from "node:path";
+import { resolveWorkspacePath } from "../../lib/workspace-path";
+import { assertSafePathWithinRoot, isPinnedDescriptorPath, walkPinnedFiles, withPinnedSearchPath } from "../../lib/secure-filesystem";
 
 interface CommandOptions {
   cwd: string;
@@ -61,14 +64,6 @@ async function runCommand(command: string[], options: CommandOptions): Promise<s
   }
 }
 
-async function ensurePath(path: string, cwd: string): Promise<void> {
-  try {
-    await access(path.startsWith("/") ? path : `${cwd}/${path}`);
-  } catch {
-    throw new Error(`Path not found: ${path}`);
-  }
-}
-
 export interface FsFindInput {
   pattern?: string;
   path?: string;
@@ -88,49 +83,63 @@ export interface FsGrepInput {
   fixed_strings?: boolean;
 }
 
-async function fsFindFallback(
-  searchPath: string,
-  cwd: string,
+async function fsFindDescriptorWalk(
+  pinnedRoot: string,
+  displayRoot: string,
   input: FsFindInput,
   maxResults: number,
   signal?: AbortSignal,
 ): Promise<string[]> {
-  const root = resolve(cwd, searchPath);
   const deadline = Date.now() + 10_000;
   let matcher: RegExp | null = null;
   if (input.pattern) {
     try { matcher = new RegExp(input.pattern, "i"); }
-    catch { throw new Error("pattern must be a valid regular expression when fd is unavailable"); }
+    catch { throw new Error("pattern must be a valid regular expression"); }
   }
   const results: string[] = [];
-  async function walk(directory: string, depth: number): Promise<void> {
+
+  async function walk(directory: string, displayDirectory: string, depth: number): Promise<void> {
     if (signal?.aborted) throw new Error("Search aborted");
     if (Date.now() > deadline) throw new Error("Search timed out after 10000ms");
     if (results.length >= maxResults || (input.max_depth !== undefined && depth >= input.max_depth)) return;
-    let entries;
-    try { entries = await readdir(directory, { withFileTypes: true }); }
-    catch (error) {
-      if (error && typeof error === "object" && "code" in error && ["EACCES", "EPERM"].includes(String(error.code))) return;
+
+    let directoryHandle;
+    try {
+      directoryHandle = await open(directory, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (isPinnedDescriptorPath(directory) ? 0 : (constants.O_NOFOLLOW ?? 0)));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ELOOP" || code === "ENOTDIR") return;
       throw error;
     }
-    for (const entry of entries) {
-      if (signal?.aborted) throw new Error("Search aborted");
-      if (Date.now() > deadline) throw new Error("Search timed out after 10000ms");
-      if (results.length >= maxResults) break;
-      if (!input.hidden && entry.name.startsWith(".")) continue;
-      const fullPath = join(directory, entry.name);
-      const isDirectory = entry.isDirectory();
-      if (input.type === "file" && isDirectory) {
-        if (input.max_depth === undefined || depth + 1 < input.max_depth) await walk(fullPath, depth + 1);
-        continue;
+    try {
+      const pinnedDirectory = `/proc/${process.pid}/fd/${directoryHandle.fd}`;
+      const entries = await readdir(pinnedDirectory, { withFileTypes: true });
+      for (const entry of entries) {
+        if (signal?.aborted) throw new Error("Search aborted");
+        if (Date.now() > deadline) throw new Error("Search timed out after 10000ms");
+        if (results.length >= maxResults) break;
+        if (!input.hidden && entry.name.startsWith(".")) continue;
+        // Dirent metadata is obtained from the pinned directory. Symlink entries
+        // are never opened or traversed, even if swapped during the walk.
+        if (entry.isSymbolicLink()) continue;
+        const fullPath = join(pinnedDirectory, entry.name);
+        const displayPath = join(displayDirectory, entry.name);
+        const isDirectory = entry.isDirectory();
+        if (input.type === "file" && isDirectory) {
+          if (input.max_depth === undefined || depth + 1 < input.max_depth) await walk(fullPath, displayPath, depth + 1);
+          continue;
+        }
+        if (input.type === "directory" && !isDirectory) continue;
+        const matchPath = relative(displayRoot, displayPath);
+        if (!matcher || matcher.test(entry.name) || matcher.test(matchPath)) results.push(displayPath);
+        if (isDirectory && (input.max_depth === undefined || depth + 1 < input.max_depth)) await walk(fullPath, displayPath, depth + 1);
       }
-      if (input.type === "directory" && !isDirectory) continue;
-      const matchPath = relative(root, fullPath);
-      if (!matcher || matcher.test(entry.name) || matcher.test(matchPath)) results.push(fullPath);
-      if (isDirectory && (input.max_depth === undefined || depth + 1 < input.max_depth)) await walk(fullPath, depth + 1);
+    } finally {
+      await directoryHandle.close();
     }
   }
-  await walk(root, 0);
+
+  await walk(pinnedRoot, displayRoot, 0);
   return results;
 }
 
@@ -139,27 +148,34 @@ export async function fsFind(
   cwd: string,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const searchPath = input.path || cwd;
-  await ensurePath(searchPath, cwd);
+  const searchPath = resolveWorkspacePath(input.path, cwd);
+  await assertSafePathWithinRoot(searchPath, "/");
 
   const maxResults = Math.min(Math.max(Math.floor(input.max_results ?? 100), 1), 1000);
   if (input.max_depth !== undefined && (!Number.isInteger(input.max_depth) || input.max_depth < 0)) {
     throw new Error("max_depth must be a non-negative integer");
   }
 
+  if (signal?.aborted) throw new Error("Search aborted");
   let results: string[];
-  if (Bun.which("fd")) {
-    const args = ["fd", "--color", "never", "--max-results", String(maxResults)];
-    if (input.hidden) args.push("--hidden");
-    if (input.type === "file") args.push("--type", "f");
-    else if (input.type === "directory") args.push("--type", "d");
-    if (input.max_depth !== undefined) args.push("--max-depth", String(input.max_depth));
-    if (input.pattern) args.push(input.pattern);
-    args.push(searchPath);
-    const stdout = await runCommand(args, { cwd, signal, timeoutMs: 10_000 });
-    results = stdout.split("\n").map((line) => line.trim()).filter(Boolean).slice(0, maxResults);
-  } else {
-    results = await fsFindFallback(searchPath, cwd, input, maxResults, signal);
+  try {
+    results = await withPinnedSearchPath(searchPath, "/", async (pinned) => {
+      if (!pinned.isDirectory) {
+        if (input.type === "directory") return [];
+        if (!input.pattern) return [searchPath];
+        let matcher: RegExp;
+        try { matcher = new RegExp(input.pattern, "i"); }
+        catch { throw new Error("pattern must be a valid regular expression"); }
+        return matcher.test(basename(searchPath)) ? [searchPath] : [];
+      }
+      // fd's CLI accepts pathnames, not an already-open directory descriptor.
+      // Use the descriptor-relative walker instead so every child directory is
+      // opened with O_NOFOLLOW and a symlink swap cannot redirect traversal.
+      return fsFindDescriptorWalk(pinned.path, searchPath, input, maxResults, signal);
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error(`Path not found: ${searchPath}`);
+    throw error;
   }
 
   return {
@@ -175,30 +191,44 @@ export async function fsGrep(
   signal?: AbortSignal,
 ): Promise<unknown> {
   if (!input.pattern.trim()) throw new Error("pattern must be non-empty");
+  if (signal?.aborted) throw new Error("Search aborted");
 
-  const searchPath = input.path || cwd;
-  await ensurePath(searchPath, cwd);
+  const searchPath = resolveWorkspacePath(input.path, cwd);
+  await assertSafePathWithinRoot(searchPath, "/");
 
   const maxResults = Math.min(Math.max(Math.floor(input.max_results ?? 100), 1), 1000);
-  const args = ["rg", "--color", "never", "--line-number", "--max-count", String(maxResults)];
-
-  if (input.hidden) args.push("--hidden");
-  if (input.fixed_strings) args.push("--fixed-strings");
-  if (input.glob) args.push("--glob", input.glob);
-  if (input.max_depth !== undefined) {
-    if (!Number.isInteger(input.max_depth) || input.max_depth < 0) {
-      throw new Error("max_depth must be a non-negative integer");
-    }
-    args.push("--max-depth", String(input.max_depth));
+  if (input.max_depth !== undefined && (!Number.isInteger(input.max_depth) || input.max_depth < 0)) {
+    throw new Error("max_depth must be a non-negative integer");
   }
 
-  args.push(input.pattern, searchPath);
+  const args = ["rg", "--color", "never", "--no-follow", "--line-number", "--max-count", String(maxResults)];
+  if (input.hidden) args.push("--hidden");
+  if (input.fixed_strings) args.push("--fixed-strings");
+  args.push(input.pattern);
 
-  const stdout = await runCommand(args, { cwd, signal, timeoutMs: 10_000 }).catch((error) => {
-    if (error instanceof Error && error.message.includes("exited with code 1")) return "";
+  const includeGlob = input.glob && !input.glob.startsWith("!") ? new Bun.Glob(input.glob) : null;
+  const excludeGlob = input.glob?.startsWith("!") ? new Bun.Glob(input.glob.slice(1)) : null;
+  const matches: string[] = [];
+  // rg's recursive walker accepts pathnames rather than open directory handles.
+  // Walk safely ourselves and give rg only an already-open regular-file handle.
+  try {
+    await walkPinnedFiles(searchPath, "/", { includeHidden: input.hidden, maxDepth: input.max_depth, signal, concurrency: 4 }, async (file) => {
+      const relativeName = file.relativePath;
+      const basenameMatch = basename(relativeName);
+      if (includeGlob && !includeGlob.match(relativeName) && !includeGlob.match(basenameMatch)) return;
+      if (excludeGlob && (excludeGlob.match(relativeName) || excludeGlob.match(basenameMatch))) return;
+      const output = await runCommand([...args, file.path], { cwd: "/", signal, timeoutMs: 10_000 }).catch((error) => {
+        if (error instanceof Error && error.message.includes("exited with code 1")) return "";
+        throw error;
+      });
+      for (const line of output.split("\n").filter(Boolean)) {
+        matches.push(line.startsWith(file.path + ":") ? file.displayPath + line.slice(file.path.length) : line);
+      }
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error(`Path not found: ${searchPath}`);
     throw error;
-  });
-  const matches = stdout.split("\n").filter(Boolean);
+  }
 
   return {
     matches,

@@ -1,13 +1,15 @@
 import {
   cp,
   mkdir,
-  readdir,
   rename,
   rm,
   stat,
+  lstat,
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
+import { resolveWorkspacePath } from "../../lib/workspace-path";
+import { assertSafePathWithinRoot, readDirectoryWithinRoot, readRegularFileWithinRoot, streamRegularFileWithinRoot, withSafePath } from "../../lib/secure-filesystem";
 import {
   basename,
   dirname,
@@ -47,11 +49,11 @@ export class HttpError extends Error {
 /** Relative paths stay home-scoped for compatibility; absolute paths browse the filesystem. */
 export function workspacePath(input: string | null) {
   if (typeof input === "string" && input.startsWith("/")) {
-    const target = resolve("/", input);
+    const target = resolveWorkspacePath(input, homedir());
     return { root: "/", target, relativePath: target };
   }
   const root = homedir();
-  const target = resolve(root, input ?? ".");
+  const target = resolveWorkspacePath(input ?? ".", root);
   const rel = relative(root, target);
   if (rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith(sep))
     throw new HttpError(400, "Workspace path is outside the user home directory");
@@ -74,7 +76,8 @@ async function runGit(args: string[], cwd: string) {
 }
 
 async function gitRepo(input: string | null) {
-  const { target } = workspacePath(input);
+  const { target, root } = workspacePath(input);
+  await assertSafePathWithinRoot(target, root);
   const info = await stat(target).catch(() => null);
   const cwd = info
     ? info.isDirectory()
@@ -85,7 +88,8 @@ async function gitRepo(input: string | null) {
   if (!cwdInfo?.isDirectory())
     throw new HttpError(404, "Workspace path not found");
   const repo = (await runGit(["rev-parse", "--show-toplevel"], cwd)).trim();
-  workspacePath(repo);
+  const repoPath = workspacePath(repo);
+  await assertSafePathWithinRoot(repoPath.target, repoPath.root);
   return { repo };
 }
 
@@ -248,7 +252,8 @@ export async function handleWorkspaceApi(
 
     if (pathname === "/api/workspace/git-diff" && method === "GET") {
       const requested = requiredPath(url);
-      const { target, relativePath } = workspacePath(requested);
+      const { target, relativePath, root } = workspacePath(requested);
+      await assertSafePathWithinRoot(target, root);
       const { repo } = await gitRepo(requested);
       const rel = relative(repo, target);
       if (
@@ -274,7 +279,7 @@ export async function handleWorkspaceApi(
       ]);
       const before = beforeCode === 0 ? beforeText : "";
       const info = await stat(target).catch(() => null);
-      const after = info?.isFile() ? await Bun.file(target).text() : "";
+      const after = info?.isFile() ? (await readRegularFileWithinRoot(target, root)).toString("utf8") : "";
       return json({ path: relativePath, before, after });
     }
 
@@ -283,13 +288,16 @@ export async function handleWorkspaceApi(
       const requested = url.searchParams.get("path");
       if (!requested || requested === "." || requested === "/")
         throw new HttpError(400, "A workspace item is required");
-      const { target, relativePath } = workspacePath(requested);
+      const { target, relativePath, root } = workspacePath(requested);
       if (relativePath === "." || target === "/")
         throw new HttpError(400, "A workspace root cannot be deleted");
-      const info = await stat(target).catch(() => {
-        throw new HttpError(404, "Item not found");
+      await assertSafePathWithinRoot(target, root);
+      await withSafePath(target, root, async (safeTarget) => {
+        const info = await lstat(safeTarget).catch(() => {
+          throw new HttpError(404, "Item not found");
+        });
+        await rm(safeTarget, { recursive: info.isDirectory(), force: false });
       });
-      await rm(target, { recursive: info.isDirectory(), force: false });
       purgePaths(relativePath);
       return json({ deleted: true });
     }
@@ -303,18 +311,21 @@ export async function handleWorkspaceApi(
             ? "file"
             : null;
       if (!type) throw new HttpError(400, "type must be 'file' or 'directory'");
-      const { target, relativePath } = workspacePath(
+      const { target, relativePath, root } = workspacePath(
         typeof body.path === "string" ? body.path : null,
       );
       if (relativePath === "." || target === "/") throw new HttpError(400, "A child path is required");
+      await assertSafePathWithinRoot(target, root);
       validateName(basename(target));
       if (await exists(target))
         throw new HttpError(409, `“${basename(target)}” already exists`);
       const parent = await stat(dirname(target)).catch(() => null);
       if (!parent?.isDirectory())
         throw new HttpError(404, "Parent folder does not exist");
-      if (type === "directory") await mkdir(target);
-      else await writeFile(target, "", { flag: "wx" });
+      await withSafePath(target, root, async (safeTarget) => {
+        if (type === "directory") await mkdir(safeTarget);
+        else await writeFile(safeTarget, "", { flag: "wx" });
+      });
       return json({ path: relativePath, type }, 201);
     }
 
@@ -326,12 +337,17 @@ export async function handleWorkspaceApi(
       );
       if (relativePath === "." || target === "/")
         throw new HttpError(400, "A workspace root cannot be renamed");
+      await assertSafePathWithinRoot(target, root);
       if (!(await exists(target))) throw new HttpError(404, "Item not found");
       const next = join(dirname(target), newName);
+      await assertSafePathWithinRoot(next, root);
       if (next === target) return json({ path: relativePath, name: newName });
-      if (await exists(next))
-        throw new HttpError(409, `“${newName}” already exists`);
-      await rename(target, next);
+      await withSafePath(target, root, async (safeTarget) => {
+        await withSafePath(next, root, async (safeNext) => {
+          if (await exists(safeNext)) throw new HttpError(409, `“${newName}” already exists`);
+          await rename(safeTarget, safeNext);
+        });
+      });
       const nextRel = root === "/" ? next : relative(root, next);
       rewritePaths(relativePath, nextRel);
       return json({ path: nextRel, name: newName });
@@ -344,15 +360,22 @@ export async function handleWorkspaceApi(
       );
       if (relativePath === "." || target === "/")
         throw new HttpError(400, "A workspace root cannot be duplicated");
-      const info = await stat(target).catch(() => {
+      await assertSafePathWithinRoot(target, root);
+      const info = await lstat(target).catch(() => {
         throw new HttpError(404, "Item not found");
       });
       const name = await copyName(dirname(target), basename(target));
       const next = join(dirname(target), name);
-      await cp(target, next, {
-        recursive: info.isDirectory(),
-        errorOnExist: true,
-        force: false,
+      await assertSafePathWithinRoot(next, root);
+      if (info.isSymbolicLink()) throw new HttpError(400, "Symbolic links cannot be duplicated");
+      await withSafePath(target, root, async (safeTarget) => {
+        await withSafePath(next, root, async (safeNext) => {
+          await cp(safeTarget, safeNext, {
+            recursive: info.isDirectory(),
+            errorOnExist: true,
+            force: false,
+          });
+        });
       });
       return json({ path: root === "/" ? next : relative(root, next), name }, 201);
     }
@@ -367,6 +390,8 @@ export async function handleWorkspaceApi(
       );
       if (relativePath === "." || target === "/")
         throw new HttpError(400, "A workspace root cannot be moved");
+      await assertSafePathWithinRoot(target, root);
+      await assertSafePathWithinRoot(dest.target, dest.root);
       if (!(await exists(target))) throw new HttpError(404, "Item not found");
       const destInfo = await stat(dest.target).catch(() => null);
       if (!destInfo?.isDirectory())
@@ -374,21 +399,25 @@ export async function handleWorkspaceApi(
       if (dest.target === target || dest.target.startsWith(target + sep))
         throw new HttpError(400, "A folder cannot be moved into itself");
       const next = join(dest.target, basename(target));
+      await assertSafePathWithinRoot(next, dest.root);
       if (next === target) return json({ path: relativePath });
       if (await exists(next))
         throw new HttpError(
           409,
           `“${basename(target)}” already exists in the destination`,
         );
-      await rename(target, next);
+      await withSafePath(target, root, async (safeTarget) => {
+        await withSafePath(next, dest.root, async (safeNext) => rename(safeTarget, safeNext));
+      });
       const nextRel = root === "/" ? next : relative(root, next);
       rewritePaths(relativePath, nextRel);
       return json({ path: nextRel });
     }
 
     if (pathname === "/api/workspace/stat" && method === "GET") {
-      const { target, relativePath } = workspacePath(requiredPath(url));
-      const info = await stat(target).catch(() => {
+      const { target, relativePath, root } = workspacePath(requiredPath(url));
+      await assertSafePathWithinRoot(target, root);
+      const info = await lstat(target).catch(() => {
         throw new HttpError(404, "Item not found");
       });
       const isDir = info.isDirectory();
@@ -404,22 +433,25 @@ export async function handleWorkspaceApi(
         modified: info.mtime.toISOString(),
         mode: (info.mode & 0o777).toString(8).padStart(3, "0"),
         ...(isDir
-          ? { children: (await readdir(target).catch(() => [])).length }
+          ? { children: (await readDirectoryWithinRoot(target, root).catch(() => [])).length }
           : {}),
       });
     }
 
     if (pathname === "/api/workspace/download" && method === "GET") {
-      const { target } = workspacePath(requiredPath(url));
-      const info = await stat(target).catch(() => {
+      const { target, root } = workspacePath(requiredPath(url));
+      await assertSafePathWithinRoot(target, root);
+      const info = await lstat(target).catch(() => {
         throw new HttpError(404, "File not found");
       });
       if (!info.isFile())
-        throw new HttpError(400, "Only files can be downloaded");
+        throw new HttpError(400, "Only regular files can be downloaded");
       const name = basename(target).replace(/["\r\n]/g, "_");
-      return new Response(Bun.file(target), {
+      const content = await streamRegularFileWithinRoot(target, root);
+      return new Response(content, {
         headers: {
           "content-disposition": `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(basename(target))}`,
+          "content-length": String(info.size),
           "cache-control": "no-store",
         },
       });

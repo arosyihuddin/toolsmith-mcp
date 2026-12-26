@@ -1,6 +1,7 @@
-import { readdir, stat, writeFile } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { workspacePath } from "./workspace-api";
+import { assertSafePathWithinRoot, atomicWriteFileWithinRoot, readDirectoryWithinRoot, readRegularFileWithinRoot, streamRegularFileWithinRoot } from "../../lib/secure-filesystem";
 
 async function getGitIgnoredNames(target: string, names: string[]) {
   if (!names.length) return new Set<string>();
@@ -22,8 +23,9 @@ async function getGitIgnoredNames(target: string, names: string[]) {
 }
 
 async function getWorkspaceEntries(input: string | null) {
-  const { target, relativePath } = workspacePath(input);
-  const entries = await readdir(target, { withFileTypes: true });
+  const { target, relativePath, root } = workspacePath(input);
+  await assertSafePathWithinRoot(target, root);
+  const entries = await readDirectoryWithinRoot(target, root);
   const ignoredNames = await getGitIgnoredNames(
     target,
     entries.map((entry) => entry.name),
@@ -33,7 +35,9 @@ async function getWorkspaceEntries(input: string | null) {
       entries.map(async (entry) => {
         const fullPath = resolve(target, entry.name);
         try {
-          const info = await stat(fullPath);
+          await assertSafePathWithinRoot(fullPath, root);
+          const info = await lstat(fullPath);
+          if (info.isSymbolicLink()) return null;
           return {
             name: entry.name,
             type: entry.isDirectory() ? "directory" : "file",
@@ -78,8 +82,9 @@ export async function handleWorkspaceFilesApi(request: Request, url: URL): Promi
     try {
       const requested = url.searchParams.get("path");
       if (!requested) throw new Error("File path is required");
-      const { target } = workspacePath(requested);
-      const info = await stat(target);
+      const { target, root } = workspacePath(requested);
+      await assertSafePathWithinRoot(target, root);
+      const info = await lstat(target);
       if (!info.isFile()) throw new Error("Workspace entry is not a file");
       if (info.size > 512 * 1024)
         throw new Error("File is too large to edit (limit 512 KiB)");
@@ -89,8 +94,8 @@ export async function handleWorkspaceFilesApi(request: Request, url: URL): Promi
       const content = await request.text();
       if (Buffer.byteLength(content, "utf8") > 512 * 1024)
         throw new Error("File content is too large (limit 512 KiB)");
-      await writeFile(target, content, "utf8");
-      const updated = await stat(target);
+      await atomicWriteFileWithinRoot(target, root, content);
+      const updated = await lstat(target);
       return Response.json(
         {
           path: requested,
@@ -113,12 +118,13 @@ export async function handleWorkspaceFilesApi(request: Request, url: URL): Promi
     try {
       const requested = url.searchParams.get("path");
       if (!requested) throw new Error("File path is required");
-      const { target } = workspacePath(requested);
-      const info = await stat(target);
+      const { target, root } = workspacePath(requested);
+      await assertSafePathWithinRoot(target, root);
+      const info = await lstat(target);
       if (!info.isFile()) throw new Error("Workspace entry is not a file");
-      const file = Bun.file(target);
-      const contentType = file.type || "application/octet-stream";
-      return new Response(file, {
+      const content = await streamRegularFileWithinRoot(target, root);
+      const contentType = Bun.file(target).type || "application/octet-stream";
+      return new Response(content, {
         headers: {
           "cache-control": "private, max-age=60",
           "content-type": contentType,
@@ -140,15 +146,16 @@ export async function handleWorkspaceFilesApi(request: Request, url: URL): Promi
     try {
       const requested = url.searchParams.get("path");
       if (!requested) throw new Error("File path is required");
-      const { target } = workspacePath(requested);
-      const info = await stat(target);
+      const { target, root } = workspacePath(requested);
+      await assertSafePathWithinRoot(target, root);
+      const info = await lstat(target);
       if (!info.isFile()) throw new Error("Workspace entry is not a file");
       if (info.size > 512 * 1024)
         throw new Error("File is too large to preview (limit 512 KiB)");
       return Response.json(
         {
           path: requested,
-          content: await Bun.file(target).text(),
+          content: (await readRegularFileWithinRoot(target, root)).toString("utf8"),
           size: info.size,
           modified: info.mtime.toISOString(),
         },

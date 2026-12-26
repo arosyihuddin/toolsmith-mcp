@@ -1,5 +1,5 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
@@ -10,6 +10,8 @@ import { registerExposedTool } from "./register";
 import { config } from "../../../lib/config";
 import { errorMessage, errorResult, result } from "./shared";
 import { registerManagedProcess, terminateProcessGroup } from "../../process";
+import { parseFileLineRange, resolveWorkspacePath } from "../../../lib/workspace-path";
+import { assertSafePathWithinRoot, atomicWriteFile, readRegularFile, withSafePath } from "../../../lib/secure-filesystem";
 
 const safeRead = {
   readOnlyHint: true,
@@ -17,18 +19,14 @@ const safeRead = {
   idempotentHint: true,
   openWorldHint: false,
 } as const;
-const workspacePath = (input?: string) => {
-  const base = resolve(config.defaultCwd);
-  const target = resolve(base, input || ".");
-  return target;
-};
+const workspacePath = (input?: string) => resolveWorkspacePath(input, config.defaultCwd);
 
 export function registerCoreTools(server: McpServer) {
   registerExposedTool(
     server,
     "read",
     {
-      description: "Read a UTF-8 text file by path.",
+      description: "Read a UTF-8 text file by path. Line ranges can be supplied with start_line/end_line or a path suffix such as file.ts:10-20.",
       inputSchema: {
         path: z.string().min(1),
         start_line: z.number().int().min(1).optional(),
@@ -38,11 +36,17 @@ export function registerCoreTools(server: McpServer) {
     },
     async ({ path, start_line, end_line }) => {
       try {
-        const target = workspacePath(path);
-        const text = await readFile(target, "utf8");
+        const parsed = parseFileLineRange(path);
+        const target = workspacePath(parsed.path);
+        const text = await withSafePath(target, "/", async (safeTarget) => (await readRegularFile(safeTarget)).toString("utf8"));
         const lines = text.split("\n");
-        const start = Math.min(lines.length, Math.max(1, Number(start_line ?? 1)));
-        const end = Math.min(lines.length, Math.max(start, Number(end_line ?? lines.length)));
+        const requestedStart = start_line ?? parsed.range.startLine ?? 1;
+        const requestedEnd = end_line ?? parsed.range.endLine ?? lines.length;
+        if (parsed.range.startLine !== undefined && (start_line !== undefined || end_line !== undefined)) {
+          throw new Error("Specify line ranges either in path or with start_line/end_line, not both.");
+        }
+        const start = Math.min(lines.length, Math.max(1, requestedStart));
+        const end = Math.min(lines.length, Math.max(start, requestedEnd));
         const home = homedir();
         const relativePath = target.startsWith(home + "/")
           ? "~/" + target.slice(home.length + 1)
@@ -83,8 +87,9 @@ export function registerCoreTools(server: McpServer) {
     async ({ path, content }) => {
       try {
         const target = workspacePath(path);
+        await assertSafePathWithinRoot(target, "/");
         await mkdir(dirname(target), { recursive: true });
-        await writeFile(target, content, "utf8");
+        await withSafePath(target, "/", (safeTarget) => atomicWriteFile(safeTarget, content));
         return result({ path, bytes_written: Buffer.byteLength(content) });
       } catch (error) {
         return errorResult(errorMessage(error));
@@ -300,18 +305,17 @@ export function registerCoreTools(server: McpServer) {
     async ({ path, old_text, new_text }) => {
       try {
         const target = workspacePath(path);
-        const text = await readFile(target, "utf8");
+        const text = await withSafePath(target, "/", async (safeTarget) => (await readRegularFile(safeTarget)).toString("utf8"));
         const first = text.indexOf(old_text);
         if (first < 0) throw new Error("old_text was not found in the file.");
         if (text.indexOf(old_text, first + old_text.length) >= 0)
           throw new Error(
             "old_text occurs more than once; use a more specific match.",
           );
-        await writeFile(
-          target,
+        await withSafePath(target, "/", (safeTarget) => atomicWriteFile(
+          safeTarget,
           text.slice(0, first) + new_text + text.slice(first + old_text.length),
-          "utf8",
-        );
+        ));
         return result({ path, replaced: true });
       } catch (error) {
         return errorResult(errorMessage(error));

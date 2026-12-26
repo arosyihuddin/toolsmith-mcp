@@ -17,6 +17,7 @@ const dataDir = resolve(
 
 mkdirSync(dataDir, { recursive: true });
 
+export const dataDirectory = dataDir;
 export const sqlite = new Database(resolve(dataDir, "control-plane.db"));
 sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
 

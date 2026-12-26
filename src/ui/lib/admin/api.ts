@@ -83,6 +83,8 @@ export class AdminApi {
       headers: {
         authorization: `Bearer ${this.token}`,
         accept: "application/json",
+        // Changes made here are attributed to "Toolsmith UI" in shared project notes.
+        "x-toolsmith-actor": "Toolsmith UI",
         ...(init.body === undefined ? {} : { "content-type": "application/json" }),
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
@@ -112,6 +114,26 @@ export class AdminApi {
   setBulkPermission(names: string[], permission: Exclude<PermissionMode, "custom"> | null) {
     return this.request<{ tools: AdminTool[] }>("/api/tools/bulk", { method: "PATCH", body: { names, permission } }).then((body) => body.tools);
   }
+  projects() {
+    return this.request<{ projects: AdminProject[] }>("/api/projects");
+  }
+
+  project(id: string) {
+    return this.request<AdminProjectDetail>("/api/projects/" + encodeURIComponent(id));
+  }
+
+  projectSkills(id: string) {
+    return this.request<{ skills: AdminProjectSkill[] }>("/api/projects/" + encodeURIComponent(id) + "/skills");
+  }
+
+  setProjectSkill(id: string, name: string, enabled: boolean | null) {
+    return this.request<{ skill: AdminProjectSkill }>("/api/projects/" + encodeURIComponent(id) + "/skills/" + encodeURIComponent(name), { method: "PUT", body: { enabled } });
+  }
+
+  updateProjectSummary(id: string, summary: string) {
+    return this.request<{ project: AdminProject }>("/api/projects/" + encodeURIComponent(id), { method: "PATCH", body: { summary } });
+  }
+
   credentials() {
     return this.request<{ credentials: AdminCredential[]; encryptionConfigured: boolean }>("/api/credentials");
   }
@@ -182,3 +204,36 @@ export function timeAgo(iso: string, now = Date.now()) {
   if (hours < 24) return `${hours} jam lalu`;
   return new Date(iso).toLocaleString("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
+
+export interface AdminProject {
+  id: string;
+  name: string;
+  root: string;
+  summary: string;
+  summaryUpdatedBy: string | null;
+  summaryUpdatedAt: string | null;
+  lastAgent: string | null;
+  lastActiveAt: string | null;
+  openTodos: number;
+  notes: number;
+}
+
+export interface AdminProjectNote {
+  id: string;
+  kind: "handoff" | "auto";
+  agent: string;
+  summary: string;
+  done: string[];
+  next: string[];
+  files: string[];
+  pinned: boolean;
+  createdAt: string;
+}
+
+export interface AdminProjectDetail {
+  project: AdminProject;
+  notes: AdminProjectNote[];
+  todos: { id: string; title: string; status: "pending" | "in_progress" | "completed"; updatedBy: string | null }[];
+}
+
+export interface AdminProjectSkill { name: string; description: string; hasScripts: boolean; enabled: boolean; override: boolean | null; enabledByDefault: boolean }

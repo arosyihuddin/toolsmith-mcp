@@ -6,6 +6,7 @@
   import ToolsPanel from "./ToolsPanel.svelte";
   import ApprovalsPanel from "./ApprovalsPanel.svelte";
   import CredentialsPanel from "./CredentialsPanel.svelte";
+  import ProjectsPanel from "./ProjectsPanel.svelte";
   import { AdminApi, type AdminApproval } from "./api";
 
   interface Props {
@@ -17,9 +18,10 @@
   }
   let { username, csrfToken, busy, onlogout, ontoast }: Props = $props();
 
-  type Tab = "overview" | "tools" | "approvals" | "credentials";
+  type Tab = "overview" | "projects" | "tools" | "approvals" | "credentials";
   const tabs: { id: Tab; label: string; short: string; icon: string; description: string }[] = [
     { id: "overview", label: "Ringkasan", short: "Ringkasan", icon: "home", description: "Koneksi server ini dan API token." },
+    { id: "projects", label: "Proyek", short: "Proyek", icon: "folder", description: "Konteks proyek yang dibagikan ke semua agent: ringkasan, serah terima, dan todo." },
     { id: "tools", label: "Izin tool", short: "Tool", icon: "wrench", description: "Ditegakkan server ini untuk semua client MCP. Perubahan langsung terlihat juga di Toolsmith Console." },
     { id: "approvals", label: "Approval", short: "Approval", icon: "shield", description: "Setujui atau tolak pemanggilan tool. Keputusan dari sini atau dari Console sama-sama berlaku." },
     { id: "credentials", label: "Akun browser", short: "Akun", icon: "key", description: "Akun yang bisa diisi Toolsmith extension ke halaman login. AI hanya melihat nama akunnya." },
@@ -242,6 +244,8 @@
             {#if tokenError}<p class="mt-3 rounded-md border border-danger/20 bg-danger/5 px-3 py-2 text-sm text-danger" role="alert">{tokenError}</p>{/if}
           </section>
         </div>
+      {:else if tab === "projects"}
+        <ProjectsPanel {api} {ontoast} />
       {:else if tab === "tools"}
         <ToolsPanel {api} {ontoast} />
       {:else if tab === "approvals"}
@@ -253,7 +257,7 @@
   </main>
 
   <!-- Bottom tab bar (mobile) -->
-  <nav class="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-line bg-canvas/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Administrasi">
+  <nav class="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-line bg-canvas/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Administrasi">
     {#each tabs as item (item.id)}
       <button type="button" aria-current={tab === item.id ? "page" : undefined}
         class={["relative flex h-14 flex-col items-center justify-center gap-1 text-[11px] transition-colors", tab === item.id ? "font-medium text-fg" : "text-fg-subtle"]}

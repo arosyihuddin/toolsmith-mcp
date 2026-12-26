@@ -112,7 +112,7 @@ export function registerExtendedTools(server: McpServer) {
   });
 
   registerExposedTool(server, "context_notes", {
-    description: "Read or replace persistent notes scoped to the current MCP session.",
+    description: "Read or replace persistent notes scoped to the current MCP session. For context the next agent should see after you (any MCP client), use project_summary and project_handoff.",
     inputSchema: { action: z.enum(["read", "replace", "append"]), text: z.string().optional() },
     annotations: writeRisk,
   }, async ({ action, text }, extra) => {
@@ -129,7 +129,7 @@ export function registerExtendedTools(server: McpServer) {
   });
 
   registerExposedTool(server, "todo", {
-    description: "Manage a persistent task list scoped to the current MCP session.",
+    description: "Manage a persistent task list scoped to the current MCP session. For a list shared with other agents on the project, use project_todo.",
     inputSchema: { action: z.enum(["list", "add", "update", "remove", "clear"]), id: z.string().optional(), title: z.string().optional(), status: z.enum(["pending", "in_progress", "completed"]).optional() },
     annotations: writeRisk,
   }, async ({ action, id, title, status }, extra) => {

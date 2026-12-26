@@ -37,6 +37,8 @@ const browserTools = [
   "browser_list_credentials", "browser_fill_credential",
 ] as const;
 
+const projectTools = ["project_context", "project_summary", "project_handoff", "project_todo", "skill_list", "skill_load"] as const;
+
 async function waitForServer() {
   for (let i = 0; i < 100; i++) {
     try {
@@ -130,7 +132,7 @@ describe("MCP Streamable HTTP tool coverage", () => {
     try {
       const result = await client.listTools();
       const names = new Set(result.tools.map((tool) => tool.name));
-      const expected = [...filesystemTools, ...computerTools, ...systemTools, ...tunnelTools, ...nativeTools, ...controlTools, ...compatTools, ...browserTools];
+      const expected = [...filesystemTools, ...computerTools, ...systemTools, ...tunnelTools, ...nativeTools, ...controlTools, ...compatTools, ...browserTools, ...projectTools];
 
       expect(result.tools).toHaveLength(expected.length);
 

@@ -194,3 +194,102 @@ export const browserCredentials = sqliteTable(
 );
 
 export type BrowserCredentialRow = typeof browserCredentials.$inferSelect;
+
+// ---- Shared project context (survives switching agents) ----------------
+export const projects = sqliteTable(
+  "projects",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    root: text("root").notNull(),
+    summary: text("summary").notNull().default(""),
+    summaryUpdatedBy: text("summary_updated_by"),
+    summaryUpdatedAt: text("summary_updated_at"),
+    lastAgent: text("last_agent"),
+    lastActiveAt: text("last_active_at"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("idx_projects_root").on(table.root)],
+);
+
+export const projectNotes = sqliteTable(
+  "project_notes",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id").notNull(),
+    kind: text("kind").notNull(), // handoff | auto
+    agent: text("agent").notNull(),
+    sessionId: text("session_id"),
+    summary: text("summary").notNull(),
+    done: text("done").notNull().default("[]"),
+    next: text("next").notNull().default("[]"),
+    files: text("files").notNull().default("[]"),
+    pinned: integer("pinned", { mode: "boolean" }).notNull().default(false),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("idx_project_notes_project").on(table.projectId, table.createdAt)],
+);
+
+export const projectTodos = sqliteTable(
+  "project_todos",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id").notNull(),
+    title: text("title").notNull(),
+    status: text("status").notNull().default("pending"), // pending | in_progress | completed
+    position: integer("position").notNull().default(0),
+    updatedBy: text("updated_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("idx_project_todos_project").on(table.projectId, table.position)],
+);
+
+export const projectActivity = sqliteTable(
+  "project_activity",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id").notNull(),
+    sessionId: text("session_id"),
+    agent: text("agent").notNull(),
+    action: text("action").notNull(), // tool name or context action
+    detail: text("detail").notNull().default(""),
+    path: text("path"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_project_activity_project").on(table.projectId, table.createdAt),
+    index("idx_project_activity_session").on(table.sessionId),
+  ],
+);
+
+export type ProjectRow = typeof projects.$inferSelect;
+export type ProjectNoteRow = typeof projectNotes.$inferSelect;
+export type ProjectTodoRow = typeof projectTodos.$inferSelect;
+export type ProjectActivityRow = typeof projectActivity.$inferSelect;
+
+// ---- Skill hub (SKILL.md folders shared by every agent) -----------------
+export const skills = sqliteTable("skills", {
+  name: text("name").primaryKey(),
+  description: text("description").notNull().default(""),
+  source: text("source").notNull().default("manual"),
+  hasScripts: integer("has_scripts", { mode: "boolean" }).notNull().default(false),
+  enabledByDefault: integer("enabled_by_default", { mode: "boolean" }).notNull().default(true),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const projectSkills = sqliteTable(
+  "project_skills",
+  {
+    projectId: text("project_id").notNull(),
+    skillName: text("skill_name").notNull(),
+    enabled: integer("enabled", { mode: "boolean" }).notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.projectId, table.skillName] })],
+);
+
+export type SkillRow = typeof skills.$inferSelect;

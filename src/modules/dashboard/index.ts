@@ -11,6 +11,8 @@ import { handleApprovalsApi } from "./approvals-api";
 import { handleWorkspaceFilesApi } from "./workspace-files-api";
 import { handleCredentialsApi } from "./credentials-api";
 import { handleRemoteDesktopApi } from "./remote-desktop-api";
+import { handleProjectsApi } from "./projects-api";
+import { handleSkillsApi } from "./skills-api";
 
 export async function handleDashboardRequest(request: Request): Promise<Response> {
   const url = new URL(request.url);
@@ -53,6 +55,12 @@ export async function handleDashboardRequest(request: Request): Promise<Response
 
   const remoteDesktopResponse = await handleRemoteDesktopApi(request, url);
   if (remoteDesktopResponse) return remoteDesktopResponse;
+
+  const skillsResponse = await handleSkillsApi(request, url);
+  if (skillsResponse) return skillsResponse;
+
+  const projectsResponse = await handleProjectsApi(request, url);
+  if (projectsResponse) return projectsResponse;
 
   if (url.pathname === "/" || url.pathname === "/dashboard") {
     return Response.json({

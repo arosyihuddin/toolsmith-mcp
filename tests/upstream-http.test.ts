@@ -277,7 +277,7 @@ describe("upstream Streamable HTTP via isolated Toolsmith", () => {
     try {
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
-      expect(names).toHaveLength(51);
+      expect(names).toHaveLength(57);
       expect(names.filter((name) => name.startsWith("mock-http__"))).toHaveLength(3);
       expect(names).toContain("mock-http__echo_read");
       expect(names).toContain("mock-http__echo_auth");
@@ -332,7 +332,7 @@ describe("upstream Streamable HTTP via isolated Toolsmith", () => {
     try {
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
-      expect(names).toHaveLength(48);
+      expect(names).toHaveLength(54);
       expect(names.some((name) => name.startsWith("mock-http__"))).toBe(false);
     } finally {
       await client.close();

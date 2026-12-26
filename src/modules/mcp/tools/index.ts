@@ -7,6 +7,8 @@ import { registerSystemTools } from "./system";
 import { registerTunnelTools } from "./tunnels";
 import { registerRootTools } from "./root";
 import { registerBrowserTools } from "./browser";
+import { registerProjectTools } from "./projects";
+import { registerSkillTools } from "./skills";
 
 export async function registerTools(server: McpServer) {
   registerSystemTools(server);
@@ -17,4 +19,6 @@ export async function registerTools(server: McpServer) {
   registerRootTools(server);
   registerTunnelTools(server);
   registerBrowserTools(server);
+  registerProjectTools(server);
+  registerSkillTools(server);
 }

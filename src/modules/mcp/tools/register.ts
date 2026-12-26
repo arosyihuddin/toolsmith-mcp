@@ -1,4 +1,7 @@
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { recordToolActivity } from "../../projects/store";
+import { agentName } from "../../projects/agent";
+import { config } from "../../../lib/config";
 import type { AnySchema, ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -142,6 +145,20 @@ export function registerExposedTool<OutputArgs extends ZodRawShapeCompat | AnySc
         result: serializedResult.length > 20000 ? serializedResult.slice(0, 20000) + "…" : serializedResult,
         error: response.isError ? serializedResult : null,
       });
+      if (!response.isError) {
+        try {
+          recordToolActivity({
+            tool: name,
+            args,
+            agent: agentName(server),
+            sessionId: extra.sessionId,
+            readOnly: Boolean(definition.annotations?.readOnlyHint),
+            defaultCwd: config.defaultCwd,
+          });
+        } catch {
+          // Activity is a convenience for the console; never fail the tool.
+        }
+      }
       return response;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

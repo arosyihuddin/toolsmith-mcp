@@ -1,0 +1,175 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { handleRemoteDesktopApi } from "../src/modules/dashboard/remote-desktop-api";
+import { resetRemoteDesktopProxyCache, rewriteHtml, rewriteScript, viewBase } from "../src/modules/remote-desktop/proxy";
+import { parseStatus, setTailRemoteBinary } from "../src/modules/remote-desktop/tailremote";
+
+const STATUS = (port: number, running = true) => `TailRemote 2.5.0 (linux/hyprland)
+Status:     ${running ? "Running" : "Stopped"}
+URL:        https://era.example.ts.net:7443
+Direct:     enabled (port ${port})
+Displays:   2
+  - Lenovo L24i (1920x1080, 60Hz, primary)
+  - Virtual (1280x720, 60Hz)
+Sessions:   none
+System:     CachyOS (kernel 7.3, x86_64, pkg=arch)
+GPU/Enc:    renderD128=rw, encoder=sw_h264 (x264), codecs=H264, gbm=yes
+`;
+
+let token = "tok-satu";
+const seen: { cookie: string | null; origin: string | null; path: string }[] = [];
+let fake: ReturnType<typeof Bun.serve>;
+let dir = "";
+const BASE = "/control/v1/instances/inst1/runtime/api/remote-desktop/view";
+
+beforeAll(() => {
+  fake = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      const cookie = req.headers.get("cookie");
+      seen.push({ cookie, origin: req.headers.get("origin"), path: url.pathname });
+      if (cookie !== "tr_auth=" + token) return Response.json({ error: "Authentication required.", authRequired: true }, { status: 401 });
+      if (req.method === "POST" && req.headers.get("origin") !== `http://127.0.0.1:${fake.port}`) {
+        return Response.json({ error: "Open this action from TailRemote." }, { status: 403 });
+      }
+      const frame = { "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'", "set-cookie": "tr_auth=" + token };
+      if (url.pathname === "/") {
+        return new Response('<!doctype html><html><head><link rel="stylesheet" href="/style.css" /><script type="module" src="/app.js"></script></head><body></body></html>',
+          { headers: { "content-type": "text/html; charset=utf-8", ...frame } });
+      }
+      if (url.pathname === "/app.js") {
+        return new Response("if (location.pathname.split('/')[1] === 'display') {}\nlocation.assign('/display/' + id);",
+          { headers: { "content-type": "text/javascript", ...frame } });
+      }
+      if (url.pathname === "/api/offer") return Response.json({ sdp: "answer" });
+      if (url.pathname === "/api/status") return Response.json({ name: "era" });
+      return new Response("not found", { status: 404 });
+    },
+  });
+  dir = mkdtempSync(join(tmpdir(), "ts-tailremote-"));
+  const cli = join(dir, "tailremote");
+  // A fake CLI: status, start/stop, direct token (read from a file so tests can rotate it).
+  writeFileSync(join(dir, "status.txt"), STATUS(fake.port));
+  writeFileSync(join(dir, "token.txt"), token);
+  writeFileSync(cli, `#!/bin/sh
+case "$1" in
+  status) cat "${dir}/status.txt" ;;
+  start|stop) echo "$1" >> "${dir}/actions.txt" ;;
+  direct) [ "$2" = token ] && cat "${dir}/token.txt" ;;
+esac
+`);
+  chmodSync(cli, 0o755);
+  setTailRemoteBinary(cli);
+});
+
+afterAll(() => {
+  fake.stop(true);
+  setTailRemoteBinary(null);
+});
+
+const call = (path: string, init: RequestInit = {}) => {
+  const request = new Request("http://toolsmith.local" + path, init);
+  return handleRemoteDesktopApi(request, new URL(request.url));
+};
+
+describe("TailRemote status parsing", () => {
+  test("parses the CLI status output", () => {
+    const status = parseStatus(STATUS(7444));
+    expect(status).toMatchObject({
+      version: "2.5.0", running: true, url: "https://era.example.ts.net:7443",
+      direct: { enabled: true, port: 7444 }, sessions: "none", encoder: "sw_h264",
+    });
+    expect(status.displays).toEqual([
+      { name: "Lenovo L24i", detail: "1920x1080, 60Hz", primary: true },
+      { name: "Virtual", detail: "1280x720, 60Hz", primary: false },
+    ]);
+  });
+});
+
+describe("viewer rewriting", () => {
+  test("prefixes root-absolute links and injects the shim first in <head>", () => {
+    const html = rewriteHtml('<html><head><link href="/style.css"><script src="/app.js"></script><a href="//cdn.x/y"></a></head></html>', BASE);
+    expect(html).toContain(`href="${BASE}/style.css"`);
+    expect(html).toContain(`src="${BASE}/app.js"`);
+    expect(html).toContain('href="//cdn.x/y"');
+    expect(html.indexOf("window.__tsBase")).toBeLessThan(html.indexOf("/app.js"));
+  });
+
+  test("rewrites location.pathname and location.assign in scripts", () => {
+    const js = rewriteScript("a(location.pathname); location.assign('/display/' + id);");
+    expect(js).toBe("a(window.__tsPath()); location.assign(window.__tsBase+'/display/' + id);");
+  });
+
+  test("only accepts a console base that ends with the view path", () => {
+    const req = (base: string) => new Request("http://x/", { headers: { "x-toolsmith-base": base } });
+    expect(viewBase(req(BASE))).toBe(BASE);
+    expect(viewBase(req("/evil"))).toBe("/api/remote-desktop/view");
+    expect(viewBase(req("/a/../api/remote-desktop/view"))).toBe("/api/remote-desktop/view");
+    expect(viewBase(req('/x"><script>/api/remote-desktop/view'))).toBe("/api/remote-desktop/view");
+  });
+});
+
+describe("remote desktop API", () => {
+  test("status has no token", async () => {
+    const res = (await call("/api/remote-desktop"))!;
+    const body = await res.text();
+    expect(res.status).toBe(200);
+    expect(JSON.parse(body).remoteDesktop.direct.port).toBe(fake.port);
+    expect(body).not.toContain(token);
+  });
+
+  test("proxies the viewer: token only server-side, frame headers same-origin, cookies dropped", async () => {
+    resetRemoteDesktopProxyCache();
+    const res = (await call("/api/remote-desktop/view/", { headers: { "x-toolsmith-base": BASE } }))!;
+    const html = await res.text();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+    expect(res.headers.get("content-security-policy")).toBe("frame-ancestors 'self'");
+    expect(res.headers.get("set-cookie")).toBeNull();
+    expect(html).toContain(`src="${BASE}/app.js"`);
+    expect(html).not.toContain(token);
+    expect(seen.at(-1)!.cookie).toBe("tr_auth=" + token);
+
+    const js = await (await call("/api/remote-desktop/view/app.js", { headers: { "x-toolsmith-base": BASE } }))!.text();
+    expect(js).toContain("window.__tsPath()");
+  });
+
+  test("POST gets TailRemote's own Origin", async () => {
+    const res = (await call("/api/remote-desktop/view/api/offer", {
+      method: "POST", headers: { "content-type": "application/json", origin: "https://console.example" }, body: "{}",
+    }))!;
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ sdp: "answer" });
+    expect(seen.at(-1)!.origin).toBe(`http://127.0.0.1:${fake.port}`);
+  });
+
+  test("re-reads a rotated token once on 401", async () => {
+    token = "tok-dua";
+    writeFileSync(join(dir, "token.txt"), token);
+    const res = (await call("/api/remote-desktop/view/api/status"))!;
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ name: "era" });
+  });
+
+  test("rejects path traversal and reports a stopped host", async () => {
+    // URL parsing already normalizes "..": it never reaches the proxy.
+    expect(await call("/api/remote-desktop/view/../../etc/passwd")).toBeNull();
+    expect((await call("/api/remote-desktop/view/a/%2e%2e%5c%2e%2e/b"))!.status).toBe(400);
+    writeFileSync(join(dir, "status.txt"), STATUS(fake.port, false));
+    resetRemoteDesktopProxyCache();
+    const res = (await call("/api/remote-desktop/view/"))!;
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("tidak berjalan");
+    writeFileSync(join(dir, "status.txt"), STATUS(fake.port));
+  });
+
+  test("start and stop run the CLI", async () => {
+    expect((await call("/api/remote-desktop/start", { method: "POST" }))!.status).toBe(200);
+    expect((await call("/api/remote-desktop/stop", { method: "POST" }))!.status).toBe(200);
+    expect(await Bun.file(join(dir, "actions.txt")).text()).toBe("start\nstop\n");
+    expect((await call("/api/remote-desktop/start"))!.status).toBe(405);
+  });
+});

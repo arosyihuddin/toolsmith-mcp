@@ -1,3 +1,4 @@
+import { brainApi } from "../brain/api";
 import {
   addNote, addTodo, createProject, deleteNote, deleteProject, deleteTodo, getProject, listActivity,
   listNotes, listProjects, listTodos, ProjectError, readRepoDocs, saveSummaryToAgentsMd, updateNote,
@@ -48,6 +49,8 @@ export async function handleProjectsApi(request: Request, url: URL): Promise<Res
   const path = url.pathname;
   const json = (data: unknown, status = 200) => Response.json(data, { status, headers: noStore });
   try {
+    const brain = new RegExp(`^/api/projects/(${ID})/brain/([a-z-]+)$`).exec(path);
+    if (brain) return brainApi(request, url, brain[1], brain[2]);
     if (path === "/api/projects") {
       if (method === "GET") return json({ projects: listProjects() });
       if (method === "POST") {
@@ -100,10 +103,10 @@ export async function handleProjectsApi(request: Request, url: URL): Promise<Res
           ...(input.pinned !== undefined ? { pinned: Boolean(input.pinned) } : {}),
           ...(input.next !== undefined ? { next: input.next } : {}),
           ...(input.done !== undefined ? { done: input.done } : {}),
-        }) });
+        }, actor(request)) });
       }
       if (method === "DELETE") {
-        deleteNote(m[1]!, m[2]!);
+        deleteNote(m[1]!, m[2]!, actor(request));
         return new Response(null, { status: 204 });
       }
       return json({ error: "Method not allowed" }, 405);
@@ -125,7 +128,7 @@ export async function handleProjectsApi(request: Request, url: URL): Promise<Res
         }, actor(request)) });
       }
       if (method === "DELETE") {
-        deleteTodo(m[1]!, m[2]!);
+        deleteTodo(m[1]!, m[2]!, actor(request));
         return new Response(null, { status: 204 });
       }
       return json({ error: "Method not allowed" }, 405);

@@ -12,65 +12,26 @@
  * when the user explicitly asks to save the summary into AGENTS.md.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { canonical, within, detectRoot, findProjectForPath, REPO_DOCS } from "./paths";
+export { detectRoot, findProjectForPath } from "./paths";
+import { basename, join, resolve } from "node:path";
 import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
-import { db } from "../../control-plane/db";
+import { capture } from "../brain/local";
+import { linkFor, check } from "../brain/journal";
+import { sqlite, db } from "../../control-plane/db";
 import {
   projectActivity, projectNotes, projects, projectTodos,
   type ProjectActivityRow, type ProjectNoteRow, type ProjectRow, type ProjectTodoRow,
 } from "../../control-plane/db/schema";
 
-export class ProjectError extends Error {
-  constructor(message: string, readonly status = 400) {
-    super(message);
-  }
-}
+import { ProjectError, redactSecrets } from "../brain/shared";
+export { ProjectError, redactSecrets } from "../brain/shared";
 
 const now = () => new Date().toISOString();
-const REPO_DOCS = ["AGENTS.md", "CLAUDE.md"];
 const DOC_LIMIT = 12_000;
 const SUMMARY_LIMIT = 40_000;
 const AUTO_NOTE_IDLE_MS = 15 * 60_000;
-
-// ---- secrets never belong in shared notes -------------------------------
-export function redactSecrets(text: string): string {
-  return String(text)
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{8,}/gi, "$1 ••••")
-    .replace(/\b((?:api[_-]?)?(?:key|token|secret|password|passwd|pwd)s?\s*[=:]\s*)(["']?)[^\s"']{4,}\2/gi, "$1••••")
-    .replace(/\b(gh[pousr]_|sk-|xox[abp]-|AKIA)[A-Za-z0-9_-]{8,}/g, "$1••••")
-    .replace(/\b[a-f0-9]{32,}\b/gi, "••••");
-}
-
-// ---- paths -----------------------------------------------------------------
-function canonical(path: string): string {
-  const absolute = resolve(path);
-  try {
-    return realpathSync(absolute);
-  } catch {
-    return absolute;
-  }
-}
-
-function within(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
-/** Nearest folder above `path` that looks like a project root. */
-export function detectRoot(path: string): string {
-  let dir = canonical(path);
-  try {
-    if (existsSync(dir) && !statSync(dir).isDirectory()) dir = dirname(dir);
-  } catch { /* keep as is */ }
-  const stop = new Set(["/", homedir()]);
-  for (let current = dir; ; current = dirname(current)) {
-    if (stop.has(current)) break;
-    if ([".git", ...REPO_DOCS].some((name) => existsSync(join(current, name)))) return current;
-    if (dirname(current) === current) break;
-  }
-  return dir;
-}
 
 export interface ProjectView {
   id: string;
@@ -105,16 +66,6 @@ export function getProject(id: string): ProjectView {
   return view(row);
 }
 
-/** The registered project containing `path` (longest root wins). */
-export function findProjectForPath(path: string): ProjectRow | null {
-  const target = canonical(path);
-  let best: ProjectRow | null = null;
-  for (const row of db.select().from(projects).all()) {
-    if (within(target, row.root) && (!best || row.root.length > best.root.length)) best = row;
-  }
-  return best;
-}
-
 export function createProject(input: { root: string; name?: string }, agent = "Console"): ProjectView {
   const root = canonical(String(input.root || "").trim());
   if (!input.root || !existsSync(root) || !statSync(root).isDirectory()) throw new ProjectError("Folder proyek tidak ditemukan: " + input.root);
@@ -134,6 +85,9 @@ export function ensureProject(path: string, agent: string): ProjectRow {
   const existing = findProjectForPath(path);
   if (existing) return existing;
   const root = detectRoot(path);
+  // A nested checkout must be registered explicitly before writes can reach a linked parent.
+  const parent = db.select().from(projects).all().find(row => root !== row.root && within(root, row.root));
+  if (parent && linkFor(parent.id)) throw new ProjectError("Daftarkan repo anak sebagai proyek terpisah terlebih dahulu", 409);
   const clash = db.select().from(projects).where(eq(projects.root, root)).get();
   if (clash) return clash;
   createProject({ root }, agent);
@@ -141,30 +95,36 @@ export function ensureProject(path: string, agent: string): ProjectRow {
 }
 
 export function updateProject(id: string, patch: { name?: string; summary?: string }, agent: string): ProjectView {
-  const row = db.select().from(projects).where(eq(projects.id, id)).get();
-  if (!row) throw new ProjectError("Proyek tidak ditemukan.", 404);
-  const at = now();
-  const next: Partial<ProjectRow> = { updatedAt: at };
-  if (patch.name !== undefined) {
-    const name = String(patch.name).trim().slice(0, 120);
-    if (!name) throw new ProjectError("Nama proyek tidak boleh kosong.");
-    next.name = name;
-  }
-  if (patch.summary !== undefined) {
-    const summary = redactSecrets(String(patch.summary));
-    if (summary.length > SUMMARY_LIMIT) throw new ProjectError(`Ringkasan terlalu panjang (maks ${SUMMARY_LIMIT} karakter).`);
-    Object.assign(next, { summary, summaryUpdatedBy: agent, summaryUpdatedAt: at });
-  }
-  db.update(projects).set(next).where(eq(projects.id, id)).run();
-  return getProject(id);
+  return sqlite.transaction(() => {
+    const row = db.select().from(projects).where(eq(projects.id, id)).get();
+    if (!row) throw new ProjectError("Proyek tidak ditemukan.", 404);
+    const at = now();
+    const next: Partial<ProjectRow> = { updatedAt: at };
+    if (patch.name !== undefined) {
+      const name = String(patch.name).trim().slice(0, 120);
+      if (!name) throw new ProjectError("Nama proyek tidak boleh kosong.");
+      next.name = name;
+    }
+    if (patch.summary !== undefined) {
+      const summary = redactSecrets(String(patch.summary));
+      if (summary.length > SUMMARY_LIMIT) throw new ProjectError(`Ringkasan terlalu panjang (maks ${SUMMARY_LIMIT} karakter).`);
+      Object.assign(next, { summary, summaryUpdatedBy: agent, summaryUpdatedAt: at });
+    }
+    db.update(projects).set(next).where(eq(projects.id, id)).run();
+    if (patch.summary !== undefined) capture(id, "summary", "summary", agent);
+    return getProject(id);
+  })();
 }
 
 export function deleteProject(id: string) {
-  getProject(id);
-  db.delete(projectNotes).where(eq(projectNotes.projectId, id)).run();
-  db.delete(projectTodos).where(eq(projectTodos.projectId, id)).run();
-  db.delete(projectActivity).where(eq(projectActivity.projectId, id)).run();
-  db.delete(projects).where(eq(projects.id, id)).run();
+  return sqlite.transaction(() => {
+    check(!linkFor(id), "Putuskan tautan Brain sebelum menghapus proyek");
+    getProject(id);
+    db.delete(projectNotes).where(eq(projectNotes.projectId, id)).run();
+    db.delete(projectTodos).where(eq(projectTodos.projectId, id)).run();
+    db.delete(projectActivity).where(eq(projectActivity.projectId, id)).run();
+    db.delete(projects).where(eq(projects.id, id)).run();
+  })();
 }
 
 function touch(projectId: string, agent: string) {
@@ -240,18 +200,21 @@ const cleanList = (items: unknown, max = 50) =>
   (Array.isArray(items) ? items : []).map((item) => redactSecrets(String(item)).trim().slice(0, 500)).filter(Boolean).slice(0, max);
 
 export function addNote(projectId: string, input: { summary: string; done?: unknown; next?: unknown; files?: unknown }, agent: string, sessionId?: string, kind: "handoff" | "auto" = "handoff"): NoteView {
-  getProject(projectId);
-  const summary = redactSecrets(String(input.summary || "")).trim();
-  if (!summary) throw new ProjectError("Ringkasan catatan tidak boleh kosong.");
-  const at = now();
-  const row: ProjectNoteRow = {
-    id: randomUUID(), projectId, kind, agent, sessionId: sessionId ?? null, summary: summary.slice(0, 8000),
-    done: JSON.stringify(cleanList(input.done)), next: JSON.stringify(cleanList(input.next)), files: JSON.stringify(cleanList(input.files, 200)),
-    pinned: false, createdAt: at, updatedAt: at,
-  };
-  db.insert(projectNotes).values(row).run();
-  touch(projectId, agent);
-  return noteView(row);
+  return sqlite.transaction(() => {
+    getProject(projectId);
+    const summary = redactSecrets(String(input.summary || "")).trim();
+    if (!summary) throw new ProjectError("Ringkasan catatan tidak boleh kosong.");
+    const at = now();
+    const row: ProjectNoteRow = {
+      id: randomUUID(), projectId, kind, agent, sessionId: sessionId ?? null, summary: summary.slice(0, 8000),
+      done: JSON.stringify(cleanList(input.done)), next: JSON.stringify(cleanList(input.next)), files: JSON.stringify(cleanList(input.files, 200)),
+      pinned: false, createdAt: at, updatedAt: at,
+    };
+    db.insert(projectNotes).values(row).run();
+    touch(projectId, agent);
+    if (kind === "handoff") capture(projectId, "handoff", row.id, agent);
+    return noteView(row);
+  })();
 }
 
 export function listNotes(projectId: string, limit = 50): NoteView[] {
@@ -262,26 +225,32 @@ export function listNotes(projectId: string, limit = 50): NoteView[] {
   return [...pinned, ...rest].slice(0, limit).map(noteView);
 }
 
-export function updateNote(projectId: string, noteId: string, patch: { summary?: string; pinned?: boolean; next?: unknown; done?: unknown }): NoteView {
-  const row = db.select().from(projectNotes).where(and(eq(projectNotes.id, noteId), eq(projectNotes.projectId, projectId))).get();
-  if (!row) throw new ProjectError("Catatan tidak ditemukan.", 404);
-  const next: Partial<ProjectNoteRow> = { updatedAt: now() };
-  if (patch.summary !== undefined) {
-    const summary = redactSecrets(String(patch.summary)).trim();
-    if (!summary) throw new ProjectError("Ringkasan catatan tidak boleh kosong.");
-    next.summary = summary.slice(0, 8000);
-  }
-  if (patch.pinned !== undefined) next.pinned = Boolean(patch.pinned);
-  if (patch.next !== undefined) next.next = JSON.stringify(cleanList(patch.next));
-  if (patch.done !== undefined) next.done = JSON.stringify(cleanList(patch.done));
-  db.update(projectNotes).set(next).where(eq(projectNotes.id, noteId)).run();
-  return noteView(db.select().from(projectNotes).where(eq(projectNotes.id, noteId)).get()!);
+export function updateNote(projectId: string, noteId: string, patch: { summary?: string; pinned?: boolean; next?: unknown; done?: unknown }, actor = "Console"): NoteView {
+  return sqlite.transaction(() => {
+    const row = db.select().from(projectNotes).where(and(eq(projectNotes.id, noteId), eq(projectNotes.projectId, projectId))).get();
+    if (!row) throw new ProjectError("Catatan tidak ditemukan.", 404);
+    const next: Partial<ProjectNoteRow> = { updatedAt: now() };
+    if (patch.summary !== undefined) {
+      const summary = redactSecrets(String(patch.summary)).trim();
+      if (!summary) throw new ProjectError("Ringkasan catatan tidak boleh kosong.");
+      next.summary = summary.slice(0, 8000);
+    }
+    if (patch.pinned !== undefined) next.pinned = Boolean(patch.pinned);
+    if (patch.next !== undefined) next.next = JSON.stringify(cleanList(patch.next));
+    if (patch.done !== undefined) next.done = JSON.stringify(cleanList(patch.done));
+    db.update(projectNotes).set(next).where(eq(projectNotes.id, noteId)).run();
+    if (row.kind === "handoff") capture(projectId, "handoff", noteId, actor);
+    return noteView(db.select().from(projectNotes).where(eq(projectNotes.id, noteId)).get()!);
+  })();
 }
 
-export function deleteNote(projectId: string, noteId: string) {
-  const row = db.select().from(projectNotes).where(and(eq(projectNotes.id, noteId), eq(projectNotes.projectId, projectId))).get();
-  if (!row) throw new ProjectError("Catatan tidak ditemukan.", 404);
-  db.delete(projectNotes).where(eq(projectNotes.id, noteId)).run();
+export function deleteNote(projectId: string, noteId: string, actor = "Console") {
+  return sqlite.transaction(() => {
+    const row = db.select().from(projectNotes).where(and(eq(projectNotes.id, noteId), eq(projectNotes.projectId, projectId))).get();
+    if (!row) throw new ProjectError("Catatan tidak ditemukan.", 404);
+    db.delete(projectNotes).where(eq(projectNotes.id, noteId)).run();
+    if (row.kind === "handoff") capture(projectId, "handoff", noteId, actor);
+  })();
 }
 
 // ---- todos -----------------------------------------------------------------
@@ -293,41 +262,50 @@ export function listTodos(projectId: string): ProjectTodoRow[] {
 }
 
 export function addTodo(projectId: string, title: string, agent: string, status: TodoStatus = "pending"): ProjectTodoRow {
-  getProject(projectId);
-  const clean = redactSecrets(String(title || "")).trim().slice(0, 500);
-  if (!clean) throw new ProjectError("Judul todo tidak boleh kosong.");
-  if (!STATUSES.includes(status)) throw new ProjectError("Status todo tidak valid.");
-  const at = now();
-  const position = listTodos(projectId).reduce((max, t) => Math.max(max, t.position), 0) + 1;
-  const row: ProjectTodoRow = { id: randomUUID(), projectId, title: clean, status, position, updatedBy: agent, createdAt: at, updatedAt: at };
-  db.insert(projectTodos).values(row).run();
-  touch(projectId, agent);
-  return row;
+  return sqlite.transaction(() => {
+    getProject(projectId);
+    const clean = redactSecrets(String(title || "")).trim().slice(0, 500);
+    if (!clean) throw new ProjectError("Judul todo tidak boleh kosong.");
+    if (!STATUSES.includes(status)) throw new ProjectError("Status todo tidak valid.");
+    const at = now();
+    const position = listTodos(projectId).reduce((max, t) => Math.max(max, t.position), 0) + 1;
+    const row: ProjectTodoRow = { id: randomUUID(), projectId, title: clean, status, position, updatedBy: agent, createdAt: at, updatedAt: at };
+    db.insert(projectTodos).values(row).run();
+    touch(projectId, agent);
+    capture(projectId, "todo", row.id, agent);
+    return row;
+  })();
 }
 
 export function updateTodo(projectId: string, todoId: string, patch: { title?: string; status?: TodoStatus; position?: number }, agent: string): ProjectTodoRow {
-  const row = db.select().from(projectTodos).where(and(eq(projectTodos.id, todoId), eq(projectTodos.projectId, projectId))).get();
-  if (!row) throw new ProjectError("Todo tidak ditemukan.", 404);
-  const next: Partial<ProjectTodoRow> = { updatedAt: now(), updatedBy: agent };
-  if (patch.title !== undefined) {
-    const title = redactSecrets(String(patch.title)).trim().slice(0, 500);
-    if (!title) throw new ProjectError("Judul todo tidak boleh kosong.");
-    next.title = title;
-  }
-  if (patch.status !== undefined) {
-    if (!STATUSES.includes(patch.status)) throw new ProjectError("Status todo tidak valid.");
-    next.status = patch.status;
-  }
-  if (patch.position !== undefined && Number.isFinite(patch.position)) next.position = Math.trunc(patch.position);
-  db.update(projectTodos).set(next).where(eq(projectTodos.id, todoId)).run();
-  touch(projectId, agent);
-  return db.select().from(projectTodos).where(eq(projectTodos.id, todoId)).get()!;
+  return sqlite.transaction(() => {
+    const row = db.select().from(projectTodos).where(and(eq(projectTodos.id, todoId), eq(projectTodos.projectId, projectId))).get();
+    if (!row) throw new ProjectError("Todo tidak ditemukan.", 404);
+    const next: Partial<ProjectTodoRow> = { updatedAt: now(), updatedBy: agent };
+    if (patch.title !== undefined) {
+      const title = redactSecrets(String(patch.title)).trim().slice(0, 500);
+      if (!title) throw new ProjectError("Judul todo tidak boleh kosong.");
+      next.title = title;
+    }
+    if (patch.status !== undefined) {
+      if (!STATUSES.includes(patch.status)) throw new ProjectError("Status todo tidak valid.");
+      next.status = patch.status;
+    }
+    if (patch.position !== undefined && Number.isFinite(patch.position)) next.position = Math.trunc(patch.position);
+    db.update(projectTodos).set(next).where(eq(projectTodos.id, todoId)).run();
+    touch(projectId, agent);
+    capture(projectId, "todo", todoId, agent);
+    return db.select().from(projectTodos).where(eq(projectTodos.id, todoId)).get()!;
+  })();
 }
 
-export function deleteTodo(projectId: string, todoId: string) {
-  const row = db.select().from(projectTodos).where(and(eq(projectTodos.id, todoId), eq(projectTodos.projectId, projectId))).get();
-  if (!row) throw new ProjectError("Todo tidak ditemukan.", 404);
-  db.delete(projectTodos).where(eq(projectTodos.id, todoId)).run();
+export function deleteTodo(projectId: string, todoId: string, actor = "Console") {
+  return sqlite.transaction(() => {
+    const row = db.select().from(projectTodos).where(and(eq(projectTodos.id, todoId), eq(projectTodos.projectId, projectId))).get();
+    if (!row) throw new ProjectError("Todo tidak ditemukan.", 404);
+    db.delete(projectTodos).where(eq(projectTodos.id, todoId)).run();
+    capture(projectId, "todo", todoId, actor);
+  })();
 }
 
 // ---- activity ----------------------------------------------------------------
@@ -368,7 +346,8 @@ export function recordToolActivity(input: { tool: string; args: unknown; agent: 
     ? String((input.args as Record<string, unknown>).cwd) : input.defaultCwd;
   const candidates = pathsIn(input.args).map((p) => resolve(cwd, p));
   if (!candidates.length) candidates.push(resolve(cwd));
-  for (const path of candidates) {
+  for (const candidate of candidates) {
+    const path = canonical(candidate);
     const project = findProjectForPath(path);
     if (!project) continue;
     const at = now();

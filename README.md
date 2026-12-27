@@ -121,6 +121,12 @@ The `browser_*` tools control the user's real browser through the Toolsmith exte
 
 `browser_upload_file` always asks for approval, whatever the permission settings say (only Blocked goes further). It reads regular files inside the workspace only, refuses secrets (`.env*`, SSH keys, `*.pem`, `.git`, Toolsmith data, databases), sends at most 10 files of 10 MB each and 25 MB in all, and requires `expectedHost`, which the approval shows and the extension checks against the page that receives the files. These features need Toolsmith Extension 0.6.0 or newer. When multiple extensions are connected, a `client` selector can target one; otherwise the most recently connected extension is used. Browser tools use the same exposure, permission, approval, and logging policy as other tools.
 
+## Project context and Brain
+
+Agents share one context per project folder: `project_context` (read everything), `project_summary`, `project_handoff`, `project_todo`, and `project_memory` for lasting decisions and knowledge. Text that looks like a secret is masked before it is stored.
+
+Brain can also sync a project between Toolsmith runtimes. One runtime is the hub; another joins as a replica with a one-time invitation (10 minutes) and its own credential, then both exchange changes to the chosen categories (summary, handoff, todo, decision, knowledge). Hubs answer on `POST /brain/v1/*`, which accepts only replica credentials, never the API token; replicas reach hubs over HTTPS only. Every change is journaled, so conflicts can be resolved and a replica can be restored from its hub. The console manages this under Projects → Memory and Sync (`/api/projects/<id>/brain/*`).
+
 ## Toolsmith Console
 
 The dashboard frontend lives in the separate toolsmith-console project and consumes authenticated /api/* endpoints. Update and test both repositories when API contracts change.

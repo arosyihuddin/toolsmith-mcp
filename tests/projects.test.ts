@@ -103,7 +103,7 @@ describe("shared project context across agents", () => {
 
   test("project tools are allowed by default", async () => {
     const tools = await (await api("/api/tools")).json() as { tools: { name: string; permission: string }[] };
-    for (const name of ["project_context", "project_summary", "project_handoff", "project_todo"]) {
+    for (const name of ["project_context", "project_summary", "project_handoff", "project_todo", "project_memory"]) {
       expect(tools.tools.find((t) => t.name === name)?.permission).toBe("always_allow");
     }
   });

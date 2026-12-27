@@ -227,9 +227,15 @@ export function commit(
 }
 
 export function conflicts(link: Link) {
+  // Only items with two or more tips (revisions nobody builds on) can conflict,
+  // so the full history is read for those items alone.
   const rows = sqlite
     .query<{ item: string }, string[]>(
-      "SELECT item FROM brain_events WHERE project=? AND brain=? GROUP BY item HAVING count(*)>1",
+      `SELECT e.item FROM brain_events e
+       WHERE e.project=? AND e.brain=? AND NOT EXISTS (
+         SELECT 1 FROM brain_events c, json_each(c.payload, '$.parents') p
+         WHERE c.project=e.project AND c.brain=e.brain AND c.item=e.item AND p.value=e.revision)
+       GROUP BY e.item HAVING count(*)>1`,
     )
     .all(link.project, link.brain);
   return rows.flatMap(({ item }) => {

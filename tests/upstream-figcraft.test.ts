@@ -29,6 +29,8 @@ const figCopy = join(figDir, "Test-copy.figcraft");
 let serverProcess: ReturnType<typeof Bun.spawn> | undefined;
 
 const cli = process.env.FIGCRAFT_CLI || Bun.which("figcraft-cli") || "figcraft-cli";
+// Needs the real FigCraft CLI; skip on machines without it instead of failing.
+const available = Boolean(process.env.FIGCRAFT_CLI || Bun.which("figcraft-cli"));
 const outputDir = join(workDir, "output");
 const cliEnv = { APPIMAGE_EXTRACT_AND_RUN: "1" };
 
@@ -105,6 +107,7 @@ async function createMcpClient(): Promise<Client> {
 }
 
 beforeAll(() => {
+  if (!available) return;
   writeFileSync(
     configFile,
     [
@@ -134,7 +137,7 @@ afterAll(() => {
   rmSync(workDir, { recursive: true, force: true });
 });
 
-describe("upstream FigCraft via isolated Toolsmith", () => {
+describe.skipIf(!available)("upstream FigCraft via isolated Toolsmith", () => {
   test("rejects an invalid upstream config", async () => {
     await waitForServer();
     const bad = await api("/api/upstream", {

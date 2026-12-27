@@ -181,5 +181,6 @@ export function context(project: string) {
     conflicts: count,
     ...("synced" in info ? { synced: info.synced, state: info.state } : {}),
     decisions: search(project, "", "decision", 5).map((d) => ({ ...d, content: d.content.slice(0, 600) })),
+    knowledge: search(project, "", "knowledge", 5).map((d) => ({ ...d, content: d.content.slice(0, 300) })),
   };
 }

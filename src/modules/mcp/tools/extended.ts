@@ -112,7 +112,7 @@ export function registerExtendedTools(server: McpServer) {
   });
 
   registerExposedTool(server, "context_notes", {
-    description: "Read or replace persistent notes scoped to the current MCP session. For context the next agent should see after you (any MCP client), use project_summary and project_handoff.",
+    description: "Read or replace persistent notes scoped to the current MCP session. For context the next agent should see after you (any MCP client), use project_summary and project_handoff; for lasting decisions and facts, project_memory.",
     inputSchema: { action: z.enum(["read", "replace", "append"]), text: z.string().optional() },
     annotations: writeRisk,
   }, async ({ action, text }, extra) => {

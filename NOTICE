@@ -1,0 +1,18 @@
+Toolsmith MCP
+Copyright 2026 Ahmad Rosyihuddin
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Toolsmith works with these separate programs when they are installed on the
+same machine. They are not part of Toolsmith, are not distributed with it,
+and keep their own licenses:
+
+- TailRemote (https://github.com/LewisOrton/tailremote), AGPL-3.0.
+  Toolsmith runs its CLI and proxies its own viewer without modifying it.
+- cloudflared (https://github.com/cloudflare/cloudflared), Apache-2.0.
+  Toolsmith starts it for Cloudflare Quick Tunnels.
+
+Copied into this project, under their own licenses (see THIRD_PARTY_LICENSES):
+
+- Lucide icons (https://lucide.dev), ISC, copyright Lucide Icons and
+  Contributors; icons derived from Feather are MIT, copyright Cole Bemis.

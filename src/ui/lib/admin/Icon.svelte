@@ -1,3 +1,4 @@
+<!-- Path data from Lucide (https://lucide.dev, ISC; Feather-derived icons MIT). See THIRD_PARTY_LICENSES. -->
 <script lang="ts">
   import type { ClassValue } from "svelte/elements";
   // Lucide-style icons used by the admin pages (no extra dependency).

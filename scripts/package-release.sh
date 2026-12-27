@@ -19,7 +19,7 @@ STAGE="$OUT/stage"
 rm -rf "$OUT"
 mkdir -p "$STAGE"
 
-cp -a src package.json bun.lock tsconfig.json vite.config.ts install.sh "$STAGE"/
+cp -a src package.json bun.lock tsconfig.json vite.config.ts install.sh LICENSE NOTICE THIRD_PARTY_LICENSES "$STAGE"/
 printf '{"name":"toolsmith","version":"%s","commit":"%s","ref":"v%s"}\n' "$VERSION" "$COMMIT" "$VERSION" > "$STAGE/release.json"
 
 tar -czf "$OUT/toolsmith-$VERSION.tar.gz" -C "$STAGE" .

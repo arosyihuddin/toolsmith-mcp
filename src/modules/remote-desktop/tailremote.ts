@@ -13,9 +13,38 @@ export interface TailRemoteDisplay {
   primary: boolean;
 }
 
+/**
+ * Oldest TailRemote this integration works with. Older releases print the
+ * Direct Network token in another form, so the viewer proxy cannot sign in.
+ */
+export const MIN_TAILREMOTE_VERSION = "2.5.1";
+
+/** Compares dotted numeric versions ("2.5.1" vs "2.10"); a missing part counts as 0. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split(/[.+-]/).map((n) => Number.parseInt(n, 10));
+  const pb = b.split(/[.+-]/).map((n) => Number.parseInt(n, 10));
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+    const x = Number.isFinite(pa[i]) ? pa[i]! : 0;
+    const y = Number.isFinite(pb[i]) ? pb[i]! : 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+export function isSupportedVersion(version: string): boolean {
+  return /^\d+(\.\d+)*/.test(version) && compareVersions(version, MIN_TAILREMOTE_VERSION) >= 0;
+}
+
+export function unsupportedVersionMessage(version: string): string {
+  return `TailRemote ${version || "versi tidak dikenal"} terlalu lama. Toolsmith butuh TailRemote ${MIN_TAILREMOTE_VERSION} atau lebih baru; perbarui TailRemote, lalu muat ulang.`;
+}
+
 export interface TailRemoteStatus {
   installed: boolean;
   version: string;
+  /** The oldest version Toolsmith supports, and whether this one is at least that. */
+  minVersion: string;
+  supported: boolean;
   running: boolean;
   url: string;
   direct: { enabled: boolean; port: number | null };
@@ -98,6 +127,8 @@ export function parseStatus(text: string): Omit<TailRemoteStatus, "installed"> {
   }
   return {
     version,
+    minVersion: MIN_TAILREMOTE_VERSION,
+    supported: isSupportedVersion(version),
     running: /^running/i.test(status),
     url: /^https?:\/\//.test(field("URL")) ? field("URL") : "",
     direct: { enabled: /^enabled/i.test(direct), port: port ? Number(port[1]) : null },
@@ -109,8 +140,8 @@ export function parseStatus(text: string): Omit<TailRemoteStatus, "installed"> {
 }
 
 const EMPTY: Omit<TailRemoteStatus, "installed"> = {
-  version: "", running: false, url: "", direct: { enabled: false, port: null },
-  displays: [], sessions: "", system: "", encoder: "",
+  version: "", minVersion: MIN_TAILREMOTE_VERSION, supported: false, running: false, url: "",
+  direct: { enabled: false, port: null }, displays: [], sessions: "", system: "", encoder: "",
 };
 
 export async function tailRemoteStatus(): Promise<TailRemoteStatus> {
@@ -118,6 +149,12 @@ export async function tailRemoteStatus(): Promise<TailRemoteStatus> {
   try {
     const { out, err } = await run(["status"]);
     const parsed = parseStatus(out || err);
+    if (!parsed.version) {
+      // Some releases leave the version out of `status`; ask for it directly.
+      const reported = await run(["--version"], 5_000).catch(() => null);
+      const version = (/tailremote\s+([0-9][\w.+-]*)/i.exec(reported?.out ?? "") ?? [])[1] ?? "";
+      if (version) Object.assign(parsed, { version, supported: isSupportedVersion(version) });
+    }
     return { installed: true, ...parsed };
   } catch (error) {
     return { installed: true, ...EMPTY, error: error instanceof Error ? error.message : String(error) };
@@ -139,6 +176,8 @@ const TOKEN_TTL_MS = 60_000;
 
 export async function directToken(fresh = false): Promise<string> {
   if (!fresh && cachedToken && Date.now() - cachedToken.at < TOKEN_TTL_MS) return cachedToken.value;
+  const status = await tailRemoteStatus();
+  if (status.installed && !status.supported) throw new TailRemoteError(unsupportedVersionMessage(status.version), 409);
   const { code, out } = await run(["direct", "token"]);
   const token = out.trim().split(/\s+/).pop() ?? "";
   if (code !== 0 || !/^[A-Za-z0-9_-]{4,128}$/.test(token)) {

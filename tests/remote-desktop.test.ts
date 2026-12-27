@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleRemoteDesktopApi } from "../src/modules/dashboard/remote-desktop-api";
 import { resetRemoteDesktopProxyCache, rewriteHtml, rewriteScript, viewBase } from "../src/modules/remote-desktop/proxy";
-import { parseStatus, setTailRemoteBinary } from "../src/modules/remote-desktop/tailremote";
+import { compareVersions, isSupportedVersion, parseStatus, setTailRemoteBinary } from "../src/modules/remote-desktop/tailremote";
 
-const STATUS = (port: number, running = true) => `TailRemote 2.5.0 (linux/hyprland)
+const STATUS = (port: number, running = true, version = "2.5.1") => `TailRemote ${version} (linux/hyprland)
 Status:     ${running ? "Running" : "Stopped"}
 URL:        https://era.example.ts.net:7443
 Direct:     enabled (port ${port})
@@ -79,13 +79,43 @@ describe("TailRemote status parsing", () => {
   test("parses the CLI status output", () => {
     const status = parseStatus(STATUS(7444));
     expect(status).toMatchObject({
-      version: "2.5.0", running: true, url: "https://era.example.ts.net:7443",
+      version: "2.5.1", minVersion: "2.5.1", supported: true, running: true, url: "https://era.example.ts.net:7443",
       direct: { enabled: true, port: 7444 }, sessions: "none", encoder: "sw_h264",
     });
     expect(status.displays).toEqual([
       { name: "Lenovo L24i", detail: "1920x1080, 60Hz", primary: true },
       { name: "Virtual", detail: "1280x720, 60Hz", primary: false },
     ]);
+  });
+});
+
+describe("TailRemote minimum version", () => {
+  test("compares dotted versions numerically", () => {
+    expect(compareVersions("2.5.1", "2.5.1")).toBe(0);
+    expect(compareVersions("2.5.0", "2.5.1")).toBe(-1);
+    expect(compareVersions("2.10.0", "2.5.1")).toBe(1);
+    expect(compareVersions("3", "2.5.1")).toBe(1);
+    expect(isSupportedVersion("2.5.1")).toBe(true);
+    expect(isSupportedVersion("2.6.0-beta")).toBe(true);
+    expect(isSupportedVersion("2.4.9")).toBe(false);
+    expect(isSupportedVersion("")).toBe(false);
+  });
+
+  test("an older TailRemote is reported and its viewer refused before any token is read", async () => {
+    writeFileSync(join(dir, "status.txt"), STATUS(fake.port, true, "2.4.0"));
+    resetRemoteDesktopProxyCache();
+    const before = seen.length;
+    try {
+      const status = await (await call("/api/remote-desktop"))!.json() as { remoteDesktop: { version: string; supported: boolean; minVersion: string } };
+      expect(status.remoteDesktop).toMatchObject({ version: "2.4.0", supported: false, minVersion: "2.5.1" });
+      const view = await call("/api/remote-desktop/view/");
+      expect(view!.status).toBe(409);
+      expect(await view!.text()).toContain("TailRemote 2.4.0 terlalu lama");
+      expect(seen.length).toBe(before);
+    } finally {
+      writeFileSync(join(dir, "status.txt"), STATUS(fake.port));
+      resetRemoteDesktopProxyCache();
+    }
   });
 });
 

@@ -20,7 +20,7 @@
  * TailRemote is AGPL-3.0; this rewriting happens in transit only, and the
  * console links to TailRemote's source next to the viewer.
  */
-import { directToken, forgetDirectToken, tailRemoteStatus, TailRemoteError } from "./tailremote";
+import { directToken, forgetDirectToken, tailRemoteStatus, TailRemoteError, unsupportedVersionMessage } from "./tailremote";
 
 export const VIEW_PREFIX = "/api/remote-desktop/view";
 const BASE_HEADER = "x-toolsmith-base";
@@ -38,6 +38,7 @@ async function upstreamPort(): Promise<number> {
   if (directPort && Date.now() - directPort.at < 10_000) return directPort.value;
   const status = await tailRemoteStatus();
   if (!status.installed) throw new TailRemoteError("TailRemote belum terpasang di server ini.", 404);
+  if (!status.supported) throw new TailRemoteError(unsupportedVersionMessage(status.version), 409);
   if (!status.running) throw new TailRemoteError("TailRemote host tidak berjalan.", 409);
   if (!status.direct.enabled || !status.direct.port) {
     throw new TailRemoteError("Direct Network TailRemote belum aktif. Jalankan: tailremote direct on", 409);

@@ -139,7 +139,7 @@ Toolsmith works with these programs when they are installed on the same machine.
 
 | Program | Used for | License |
 | --- | --- | --- |
-| [TailRemote](https://github.com/LewisOrton/tailremote) | Remote Desktop: Toolsmith runs its CLI and proxies its own viewer, unchanged | AGPL-3.0 |
+| [TailRemote](https://github.com/LewisOrton/tailremote) 2.5.1 or newer | Remote Desktop: Toolsmith runs its CLI and proxies its own viewer, unchanged. Older releases are reported as unsupported. | AGPL-3.0 |
 | [cloudflared](https://github.com/cloudflare/cloudflared) | Cloudflare Quick Tunnels | Apache-2.0 |
 
 ## License

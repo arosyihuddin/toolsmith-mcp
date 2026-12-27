@@ -339,6 +339,15 @@ function connectFakeExtension(token: string): Promise<FakeExtension> {
         case "click":
           reply({ url: "https://example.com/done", title: "Done", snapshot: "- heading \"Done\"" });
           break;
+        case "hover":
+          reply({ url: "https://example.com/", title: "Example", snapshot: "- menu \"Open\"" });
+          break;
+        case "dialog":
+          reply({ tabId: 1, nextDialog: message.params.action });
+          break;
+        case "drag":
+          reply({ url: "https://example.com/", title: "Example", snapshot: "- list", dragMode: "pointer" });
+          break;
         case "screenshot":
           reply({ data: "aGVsbG8=", mimeType: "image/png", url: "https://example.com/" });
           break;
@@ -464,6 +473,54 @@ describe("browser tools over HTTP with a fake extension", () => {
     }
   }, 30_000);
 
+  test("click options, hover and drag forward params and refuse bad input", async () => {
+    const extension = await connectFakeExtension(apiToken);
+    await extension.waitForMessage("auth_ok");
+    const { client, transport } = await createClient();
+    try {
+      const right = await callToolWithApproval(client, "browser_click", {
+        ref: "e3", button: "right", clickCount: 2, modifiers: ["Shift"],
+      });
+      expect(right.isError).not.toBe(true);
+      expect(extension.commands.filter((c) => c.method === "click").at(-1)?.params)
+        .toEqual({ ref: "e3", button: "right", clickCount: 2, modifiers: ["Shift"] });
+
+      // Defaults stay out of the command, so older extensions see the same call.
+      await callToolWithApproval(client, "browser_click", { ref: "e4", button: "left", clickCount: 1 });
+      expect(extension.commands.filter((c) => c.method === "click").at(-1)?.params).toEqual({ ref: "e4" });
+
+      const hover = await callToolWithApproval(client, "browser_hover", { ref: "[ref=e5]" });
+      expect(hover.isError).not.toBe(true);
+      expect(extension.commands.find((c) => c.method === "hover")?.params).toEqual({ ref: "e5" });
+
+      const drag = await callToolWithApproval(client, "browser_drag", { from: "e6", to: "[ref=e7]", offsetX: 10, offsetY: 20 });
+      expect(drag.isError).not.toBe(true);
+      expect(extension.commands.find((c) => c.method === "drag")?.params)
+        .toEqual({ from: "e6", to: "e7", offsetX: 10, offsetY: 20 });
+
+      const half = await callToolWithApproval(client, "browser_drag", { from: "e6", to: "e7", offsetX: 10 });
+      expect(half.isError).toBe(true);
+      expect(textContent(half)).toContain("offsetX and offsetY together");
+
+      const badButton = await client.callTool({ name: "browser_click", arguments: { ref: "e1", button: "back" } });
+      expect(badButton.isError).toBe(true);
+
+      // Refs inside iframes keep their frame prefix.
+      await callToolWithApproval(client, "browser_click", { ref: "[ref=f7:e12]" });
+      expect(extension.commands.filter((c) => c.method === "click").at(-1)?.params).toEqual({ ref: "f7:e12" });
+
+      const dialog = await callToolWithApproval(client, "browser_handle_dialog", { action: "accept", promptText: "Era" });
+      expect(dialog.isError).not.toBe(true);
+      expect(extension.commands.find((c) => c.method === "dialog")?.params).toEqual({ action: "accept", promptText: "Era" });
+      const badDialog = await callToolWithApproval(client, "browser_handle_dialog", { action: "dismiss", promptText: "x" });
+      expect(badDialog.isError).toBe(true);
+    } finally {
+      await transport.close();
+      extension.ws.close();
+      await extension.closed;
+    }
+  }, 30_000);
+
   test("new browser tools validate input and forward params", async () => {
     const extension = await connectFakeExtension(apiToken);
     await extension.waitForMessage("auth_ok");
@@ -494,7 +551,11 @@ describe("browser tools over HTTP with a fake extension", () => {
       // Every browser tool is allowed by default (the user sees and can take over each tab).
       const browserTools = catalog.tools.filter((tool) => tool.name.startsWith("browser_"));
       expect(browserTools.length).toBeGreaterThanOrEqual(18);
-      for (const tool of browserTools) expect(permission(tool.name)).toBe("always_allow");
+      // Every browser tool is allowed by default except upload, which
+      // sends local files to a website and always asks.
+      for (const tool of browserTools) {
+        expect(permission(tool.name)).toBe(tool.name === "browser_upload_file" ? "require_approval" : "always_allow");
+      }
       // Calling one that changes the page needs no approval round-trip.
       const back = await client.callTool({ name: "browser_back", arguments: {} });
       expect(back.isError).not.toBe(true);

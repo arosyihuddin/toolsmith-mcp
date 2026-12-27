@@ -30,7 +30,7 @@ const compatTools = ["glob", "eval", "context_notes", "wait", "todo", "ast_grep"
 
 const browserTools = [
   "browser_tab_list", "browser_tab_new", "browser_tab_close", "browser_tab_select",
-  "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
+  "browser_navigate", "browser_snapshot", "browser_click", "browser_hover", "browser_drag", "browser_handle_dialog", "browser_upload_file", "browser_downloads", "browser_type",
   "browser_press_key", "browser_screenshot", "browser_wait",
   "browser_back", "browser_forward", "browser_reload", "browser_scroll",
   "browser_select_option", "browser_wait_for", "browser_get_text",

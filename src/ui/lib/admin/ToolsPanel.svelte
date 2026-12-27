@@ -1,4 +1,5 @@
 <script lang="ts">
+  const ALWAYS_ASK_TITLE = "Tool ini selalu meminta persetujuan karena mengirim file dari komputer ke situs web. Hanya Blokir yang bisa dipilih selain itu.";
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
   import OptionDropdown from "./OptionDropdown.svelte";
@@ -257,7 +258,7 @@
         {#if open}
           <div class="border-t border-line/50 px-1 pb-2 pt-1 sm:px-2">
             {#each items as tool (tool.name)}
-              {@const activePermission = tool.permissionOverride ?? tool.permission}
+              {@const activePermission = tool.alwaysAsk && tool.permission !== "blocked" ? "require_approval" : (tool.permissionOverride ?? tool.permission)}
               {@const inherited = tool.permissionOverride === null}
               <div class={["rounded-md transition-colors hover:bg-surface-hover/60", !tool.exposed && "opacity-60"]}>
                 <div class="flex min-h-12 items-center gap-2 px-2 py-2 sm:gap-3 sm:px-3">
@@ -265,7 +266,8 @@
                     <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                       <span class="truncate font-mono text-sm text-fg" title={tool.name}>{tool.name}</span>
                       <span class={["inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-medium leading-none", tool.section === "read_only" ? "bg-success/10 text-success" : tool.section === "edit_delete" ? "bg-warning/10 text-warning" : "bg-surface-hover text-fg-muted"]}>{tool.section === "read_only" ? "Read-only" : tool.section === "edit_delete" ? "Edit/Delete" : "Other"}</span>
-                      {#if tool.defaultPermission && inherited}<span class="inline-flex shrink-0 items-center rounded bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent" title="Izin bawaan tool ini, berlaku selama tidak ada pengaturan khusus. Kebijakan bagian tidak menimpanya.">Bawaan</span>{/if}
+                      {#if tool.alwaysAsk}<span class="inline-flex shrink-0 items-center rounded bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning" title={ALWAYS_ASK_TITLE}>Selalu minta persetujuan</span>
+                      {:else if tool.defaultPermission && inherited}<span class="inline-flex shrink-0 items-center rounded bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent" title="Izin bawaan tool ini, berlaku selama tidak ada pengaturan khusus. Kebijakan bagian tidak menimpanya.">Bawaan</span>{/if}
                     </div>
                   </div>
                   {#if !inherited}
@@ -273,8 +275,8 @@
                   {/if}
                   <div class="flex shrink-0 items-center gap-0.5 rounded-lg bg-surface-hover/70 p-0.5" role="group" aria-label={"Izin " + tool.name}>
                     {#each choices as choice (choice)}
-                      <button type="button" aria-pressed={activePermission === choice} disabled={busy.has(tool.name)}
-                        title={permIcon[choice].label + (inherited && activePermission === choice ? " (bawaan)" : "")} aria-label={permIcon[choice].label + " " + tool.name}
+                      <button type="button" aria-pressed={activePermission === choice} disabled={busy.has(tool.name) || (tool.alwaysAsk && choice === "always_allow")}
+                        title={tool.alwaysAsk && choice === "always_allow" ? ALWAYS_ASK_TITLE : permIcon[choice].label + (inherited && activePermission === choice ? " (bawaan)" : "")} aria-label={permIcon[choice].label + " " + tool.name}
                         class={["flex h-8 w-8 items-center justify-center rounded-md transition-colors disabled:opacity-40 sm:h-7 sm:w-7", activePermission === choice ? "bg-surface-raised shadow-sm " + permIcon[choice].on : "text-fg-faint hover:bg-surface-hover " + permIcon[choice].hover]}
                         onclick={() => setPermission(tool, activePermission === choice && !inherited ? null : choice)}><Icon name={permIcon[choice].icon} size={15} /></button>
                     {/each}

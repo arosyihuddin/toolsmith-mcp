@@ -38,7 +38,15 @@ export const defaultToolPermissions: Readonly<Record<string, PermissionMode>> = 
  */
 const BROWSER_TOOL_PREFIX = "browser_";
 
+/**
+ * Tools that always ask, whatever the defaults, section policy or
+ * per-tool override say (only "blocked" goes further). Sending a file
+ * from this machine to a website is never automatic.
+ */
+export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set(["browser_upload_file"]);
+
 export function defaultPermissionForTool(name: string): PermissionMode | null {
+  if (ALWAYS_ASK_TOOLS.has(name)) return "require_approval";
   if (Object.hasOwn(defaultToolPermissions, name)) return defaultToolPermissions[name];
   if (name.startsWith(BROWSER_TOOL_PREFIX)) return "always_allow";
   return null;
@@ -77,9 +85,10 @@ export function getToolPermission(name: string, risk: string) {
   const sectionPermission = getSectionPermissions()[section];
   const sectionCustomRule = getSectionCustomRules()[section];
   const defaultPermission = defaultPermissionForTool(name);
-  const permission = hasOverride ? override : defaultPermission ?? sectionPermission;
+  const chosen = hasOverride ? override : defaultPermission ?? sectionPermission;
+  const permission: PermissionMode = ALWAYS_ASK_TOOLS.has(name) && chosen !== "blocked" ? "require_approval" : chosen;
   const customRule = hasOverride && override === "custom" ? normalizeCustomPermissionRule(row?.customRule) : sectionCustomRule;
-  return { section, permission, permissionOverride: hasOverride ? override : null, defaultPermission, sectionPermission, customRule, sectionCustomRule };
+  return { section, permission, permissionOverride: hasOverride ? override : null, defaultPermission, sectionPermission, customRule, sectionCustomRule, alwaysAsk: ALWAYS_ASK_TOOLS.has(name) };
 }
 export function setToolPermission(name: string, permission: PermissionMode | null, customRule?: CustomPermissionRule) {
   const timestamp = now();

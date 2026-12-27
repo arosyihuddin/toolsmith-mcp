@@ -5,6 +5,7 @@ import { browserCallerFromClientInfo, browserClientManager } from "../../browser
 import type { BrowserMethod } from "../../browser";
 import { errorMessage, errorResult, result } from "./shared";
 import { listCredentialsForModel, resolveCredentialForFill } from "../../credentials/store";
+import { loadUploadFiles, UPLOAD_MAX_FILES } from "./browser-upload";
 
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const readOnlyOnce = { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
@@ -17,13 +18,21 @@ const clientArg = z.string().min(1).optional()
 const tabIdArg = z.number().int().positive().optional()
   .describe("Tab id from browser_tab_list. Defaults to the active tab.");
 const refArg = z.string().min(1)
-  .describe("Element ref from the latest browser_snapshot, for example e12 or [ref=e12].");
+  .describe("Element ref from the latest browser_snapshot, for example e12 or [ref=e12]; elements inside an iframe have refs like f7:e12.");
 
 const EXTENSION_HINT = "Requires the Toolsmith browser extension connected with browser control enabled.";
 
 function normalizeRef(ref: string): string {
-  const match = ref.trim().match(/^(?:\[ref=)?(e\d+)\]?$/);
+  const match = ref.trim().match(/^(?:\[ref=)?((?:f\d+:)?e\d+)\]?$/);
   return match ? match[1] : ref.trim();
+}
+
+// An extension older than the tool answers "Metode tidak dikenal" for
+// methods it does not have; say what to do about it.
+function newerExtensionHint(message: string): string {
+  return /Metode tidak dikenal/i.test(message)
+    ? `${message}. This needs Toolsmith Extension 0.6.0 or newer: update the extension and reload it in chrome://extensions.`
+    : message;
 }
 
 function assertWebUrl(url: string): string {
@@ -133,11 +142,114 @@ export function registerBrowserTools(server: McpServer) {
   });
 
   registerExposedTool(server, "browser_click", {
-    description: `Click an element by its snapshot ref and return a fresh snapshot when available. Native dropdowns (combobox/listbox from a <select>) cannot be opened by clicking; use browser_select_option for those. ${EXTENSION_HINT}`,
+    description: `Click an element by its snapshot ref and return a fresh snapshot when available. Use button "right" to open a page's own context menu (the browser's built-in menu does not appear), clickCount 2 for a double click, and modifiers for Shift/Control/Alt/Meta clicks. Native dropdowns (combobox/listbox from a <select>) cannot be opened by clicking; use browser_select_option for those. ${EXTENSION_HINT}`,
+    inputSchema: {
+      ref: refArg,
+      button: z.enum(["left", "right", "middle"]).optional().describe("Mouse button. Defaults to left."),
+      clickCount: z.union([z.literal(1), z.literal(2)]).optional().describe("2 for a double click. Defaults to 1."),
+      modifiers: z.array(z.enum(["Alt", "Control", "Meta", "Shift"])).max(4).optional()
+        .describe("Keys held during the click, for example [\"Shift\"] to extend a selection."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: webAction,
+  }, async ({ ref, button, clickCount, modifiers, tabId, client }) => {
+    try {
+      return result(await dispatch("click", {
+        ref: normalizeRef(ref),
+        ...(button && button !== "left" ? { button } : {}),
+        ...(clickCount === 2 ? { clickCount } : {}),
+        ...(modifiers && modifiers.length ? { modifiers } : {}),
+        ...(tabId ? { tabId } : {}),
+      }, client));
+    } catch (error) { return errorResult(newerExtensionHint(errorMessage(error))); }
+  });
+
+  registerExposedTool(server, "browser_handle_dialog", {
+    description: `Choose the answer to the next alert, confirm, or prompt the page shows in a Toolsmith tab, then trigger it (for example with browser_click). Without this, alerts are closed, confirms are dismissed (false) and prompts are cancelled (null), and each answered dialog is listed under "dialogs" in the result of the action that raised it. Applies to the top frame, once. ${EXTENSION_HINT}`,
+    inputSchema: {
+      action: z.enum(["accept", "dismiss"]).describe("accept: confirm returns true, prompt returns promptText. dismiss: confirm returns false, prompt returns null."),
+      promptText: z.string().max(2000).optional().describe("Text a prompt returns when accepted. Defaults to the prompt's own default value."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: webAction,
+  }, async ({ action, promptText, tabId, client }) => {
+    try {
+      if (promptText !== undefined && action !== "accept") return errorResult("promptText only applies with action accept.");
+      return result(await dispatch("dialog", {
+        action,
+        ...(promptText !== undefined ? { promptText } : {}),
+        ...(tabId ? { tabId } : {}),
+      }, client));
+    } catch (error) { return errorResult(newerExtensionHint(errorMessage(error))); }
+  });
+
+  registerExposedTool(server, "browser_upload_file", {
+    description: `Put files from the workspace into a file input (input type=file) or a drop zone on the page, by snapshot ref. Never opens the system file picker. Only regular files inside the workspace are sent; secrets such as .env files, SSH keys, .git and Toolsmith data are refused, at most ${UPLOAD_MAX_FILES} files, 10 MB each and 25 MB in all. Always asks the user first. expectedHost must be the site the files go to (for example drive.google.com); the upload stops if the page is anywhere else. ${EXTENSION_HINT}`,
+    inputSchema: {
+      ref: refArg.describe("Snapshot ref of the file input or the drop zone."),
+      paths: z.array(z.string().min(1).max(1000)).min(1).max(UPLOAD_MAX_FILES).describe("Workspace paths of the files, relative to the workspace or absolute inside it."),
+      expectedHost: z.string().min(1).max(253).regex(/^[a-z0-9.-]+$/i, "a host name such as example.com")
+        .describe("Host the files go to, shown to the user in the approval. The page's own host must be this host or a subdomain of it."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: webAction,
+  }, async ({ ref, paths, expectedHost, tabId, client }) => {
+    try {
+      const files = await loadUploadFiles(paths);
+      const sent = await dispatch("upload", {
+        ref: normalizeRef(ref),
+        expectedHost: expectedHost.toLowerCase().replace(/^www\./, ""),
+        files: files.map(({ name, mimeType, data }) => ({ name, mimeType, data })),
+        ...(tabId ? { tabId } : {}),
+      }, client, 60_000);
+      return result(sent);
+    } catch (error) { return errorResult(newerExtensionHint(errorMessage(error))); }
+  });
+
+  registerExposedTool(server, "browser_downloads", {
+    description: `List downloads that Toolsmith tabs started (action list), or wait for the next one to finish (action wait). Returns file names, source host, state, size and type; file contents are not read. Needs the downloads permission, granted when browser control is turned on. ${EXTENSION_HINT}`,
+    inputSchema: {
+      action: z.enum(["list", "wait"]).optional().describe("list (default) or wait for a download started in the last 10 seconds or later to complete."),
+      timeoutMs: z.number().int().min(100).max(30_000).optional().describe("For wait: maximum wait in milliseconds, default 15000."),
+      client: clientArg,
+    }, annotations: readOnlyOnce,
+  }, async ({ action, timeoutMs, client }) => {
+    try {
+      const timeout = timeoutMs ?? 15_000;
+      return result(await dispatch("downloads", { action: action ?? "list", timeoutMs: timeout }, client, timeout + 10_000));
+    } catch (error) { return errorResult(newerExtensionHint(errorMessage(error))); }
+  });
+
+  registerExposedTool(server, "browser_hover", {
+    description: `Move the mouse over an element by its snapshot ref (pointer and mouse over/enter/move events) and return a fresh snapshot, for menus and tooltips that open on hover. Menus opened only by CSS :hover do not react to these events. ${EXTENSION_HINT}`,
     inputSchema: { ref: refArg, tabId: tabIdArg, client: clientArg }, annotations: webAction,
   }, async ({ ref, tabId, client }) => {
-    try { return result(await dispatch("click", { ref: normalizeRef(ref), ...(tabId ? { tabId } : {}) }, client)); }
-    catch (error) { return errorResult(errorMessage(error)); }
+    try { return result(await dispatch("hover", { ref: normalizeRef(ref), ...(tabId ? { tabId } : {}) }, client)); }
+    catch (error) { return errorResult(newerExtensionHint(errorMessage(error))); }
+  });
+
+  registerExposedTool(server, "browser_drag", {
+    description: `Drag one element onto another, both by snapshot ref, and return a fresh snapshot. Draggable elements get HTML5 drag events; others get a pointer press, a short straight move and a release, which drag libraries such as SortableJS and dnd-kit understand. offsetX/offsetY drop at a point measured from the target's top-left corner. ${EXTENSION_HINT}`,
+    inputSchema: {
+      from: refArg.describe("Snapshot ref of the element to drag."),
+      to: refArg.describe("Snapshot ref of the element to drop onto."),
+      offsetX: z.number().min(0).max(10000).optional().describe("Drop point from the target's left edge, in CSS pixels. Use together with offsetY."),
+      offsetY: z.number().min(0).max(10000).optional().describe("Drop point from the target's top edge, in CSS pixels. Use together with offsetX."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: webAction,
+  }, async ({ from, to, offsetX, offsetY, tabId, client }) => {
+    try {
+      if ((offsetX === undefined) !== (offsetY === undefined)) {
+        return errorResult("Give offsetX and offsetY together, or neither.");
+      }
+      return result(await dispatch("drag", {
+        from: normalizeRef(from),
+        to: normalizeRef(to),
+        ...(offsetX !== undefined ? { offsetX, offsetY } : {}),
+        ...(tabId ? { tabId } : {}),
+      }, client));
+    } catch (error) { return errorResult(newerExtensionHint(errorMessage(error))); }
   });
 
   registerExposedTool(server, "browser_type", {
@@ -232,23 +344,25 @@ export function registerBrowserTools(server: McpServer) {
   });
 
   registerExposedTool(server, "browser_wait_for", {
-    description: "Wait until text appears on the page (text), disappears (textGone), or an element matching a CSS selector exists (selector), up to timeoutMs. Prefer this over a fixed browser_wait. Returns met=false with timedOut=true when the condition did not happen in time. " + EXTENSION_HINT,
+    description: "Wait until text appears on the page (text), disappears (textGone), an element matching a CSS selector exists (selector), or the tab opens a new tab or popup window (newTab), up to timeoutMs. Prefer this over a fixed browser_wait. Returns met=false with timedOut=true when the condition did not happen in time; with newTab, met=true carries the new tab in newTab. " + EXTENSION_HINT,
     inputSchema: {
       text: z.string().min(1).optional().describe("Text that must appear (case-insensitive)."),
       textGone: z.string().min(1).optional().describe("Text that must disappear (case-insensitive)."),
       selector: z.string().min(1).max(500).optional().describe("CSS selector that must match a visible element."),
+      newTab: z.boolean().optional().describe("Wait for this tab to open a new tab or popup window (window.open, target=_blank)."),
       timeoutMs: z.number().int().min(100).max(30_000).optional().describe("Maximum wait in milliseconds, default 10000, at most 30000."),
       tabId: tabIdArg,
       client: clientArg,
     }, annotations: readOnlyOnce,
-  }, async ({ text, textGone, selector, timeoutMs, tabId, client }) => {
+  }, async ({ text, textGone, selector, newTab, timeoutMs, tabId, client }) => {
     try {
-      if (!text && !textGone && !selector) throw new Error("Provide text, textGone, or selector.");
+      if (!text && !textGone && !selector && !newTab) throw new Error("Provide text, textGone, selector, or newTab.");
       const timeout = timeoutMs ?? 10_000;
       return result(await dispatch("wait_for", {
         ...(text ? { text } : {}),
         ...(textGone ? { textGone } : {}),
         ...(selector ? { selector } : {}),
+        ...(newTab ? { newTab: true } : {}),
         timeoutMs: timeout,
         ...(tabId ? { tabId } : {}),
       }, client, timeout + 10_000));

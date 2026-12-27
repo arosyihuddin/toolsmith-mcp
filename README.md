@@ -117,7 +117,9 @@ A configured working directory is a default cwd, not a filesystem or process san
 
 ## Browser control
 
-The `browser_*` tools control the user's real browser through the Toolsmith extension. The extension connects to `GET /browser/ws` and authenticates with its OAuth access token or internal API token in the first WebSocket message. Browser commands include tab listing/creation/selection, navigation, page snapshots, clicking, typing, key presses, screenshots, and bounded waits. When multiple extensions are connected, a `client` selector can target one; otherwise the most recently connected extension is used. Browser tools use the same exposure, permission, approval, and logging policy as other tools.
+The `browser_*` tools control the user's real browser through the Toolsmith extension. The extension connects to `GET /browser/ws` and authenticates with its OAuth access token or internal API token in the first WebSocket message. Browser commands include tab listing/creation/selection, navigation, page snapshots (including shadow DOM and iframes, whose refs look like `f7:e12`), clicking with any mouse button or as a double click, hover, drag and drop, typing, key presses, screenshots, answering `alert`/`confirm`/`prompt` (`browser_handle_dialog`; by default confirms are dismissed and prompts cancelled), following popups (`opened` in action results, `browser_wait_for` with `newTab`), uploading workspace files (`browser_upload_file`), listing downloads (`browser_downloads`), and bounded waits.
+
+`browser_upload_file` always asks for approval, whatever the permission settings say (only Blocked goes further). It reads regular files inside the workspace only, refuses secrets (`.env*`, SSH keys, `*.pem`, `.git`, Toolsmith data, databases), sends at most 10 files of 10 MB each and 25 MB in all, and requires `expectedHost`, which the approval shows and the extension checks against the page that receives the files. These features need Toolsmith Extension 0.6.0 or newer. When multiple extensions are connected, a `client` selector can target one; otherwise the most recently connected extension is used. Browser tools use the same exposure, permission, approval, and logging policy as other tools.
 
 ## Toolsmith Console
 
@@ -130,3 +132,16 @@ Install and manage Toolsmith with the per-user CLI workflow. It stores the appli
 ## Engineering rules
 
 See ARCHITECTURE.md for runtime boundaries, lifecycle requirements, security constraints, and testing standards. Keep changes local until typecheck, tests, build, and diff review pass. Deployment is a separate explicit step.
+
+## Third-party programs
+
+Toolsmith works with these programs when they are installed on the same machine. They are separate projects, are not bundled with Toolsmith, and keep their own licenses:
+
+| Program | Used for | License |
+| --- | --- | --- |
+| [TailRemote](https://github.com/LewisOrton/tailremote) | Remote Desktop: Toolsmith runs its CLI and proxies its own viewer, unchanged | AGPL-3.0 |
+| [cloudflared](https://github.com/cloudflare/cloudflared) | Cloudflare Quick Tunnels | Apache-2.0 |
+
+## License
+
+Toolsmith is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE).

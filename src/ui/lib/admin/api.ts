@@ -21,6 +21,8 @@ export interface AdminTool {
   permission: PermissionMode;
   permissionOverride: PermissionMode | null;
   defaultPermission?: PermissionMode | null;
+  /** Always asks for approval; only Block goes further. */
+  alwaysAsk?: boolean;
   sectionPermission: PermissionMode;
 }
 

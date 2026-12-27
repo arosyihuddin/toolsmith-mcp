@@ -142,6 +142,17 @@ export class AdminApi {
     return this.request<{ skill: AdminProjectSkill }>("/api/projects/" + encodeURIComponent(id) + "/skills/" + encodeURIComponent(name), { method: "PUT", body: { enabled } });
   }
 
+  // Project Brain: decisions/knowledge and sync state (full sync setup lives in the Console).
+  projectMemory(id: string, query = "") {
+    return this.request<{ items: AdminBrainMemory[] }>(brainPath(id, "memory") + (query ? "?q=" + encodeURIComponent(query) : ""));
+  }
+  saveProjectMemory(id: string, input: { kind: AdminMemoryKind; id?: string; revision?: string; text: string | null }) {
+    return this.request<{ id: string; revision: string }>(brainPath(id, "memory"), { method: "POST", body: input });
+  }
+  projectSync(id: string) {
+    return this.request<AdminBrainStatus>(brainPath(id, "status"));
+  }
+
   updateProjectSummary(id: string, summary: string) {
     return this.request<{ project: AdminProject }>("/api/projects/" + encodeURIComponent(id), { method: "PATCH", body: { summary } });
   }
@@ -216,6 +227,18 @@ export function timeAgo(iso: string, now = Date.now()) {
   if (hours < 24) return `${hours} jam lalu`;
   return new Date(iso).toLocaleString("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
+
+const brainPath = (id: string, action: string) => "/api/projects/" + encodeURIComponent(id) + "/brain/" + action;
+
+export type AdminMemoryKind = "decision" | "knowledge";
+export interface AdminBrainMemory { id: string; kind: AdminMemoryKind; content: string; revision: string; author: string; updated: string }
+export type AdminBrainStatus =
+  | { protocol: 1; mode: "local"; pending: number; conflicts: number }
+  | {
+      protocol: 1; mode: "hub" | "replica"; project: string; brain: string; replica: string;
+      categories: string[]; endpoint: string | null; cursor: number; state: string; synced: string | null;
+      pending: number; conflicts: number;
+    };
 
 export interface AdminProject {
   id: string;

@@ -22,7 +22,7 @@
   type Tab = "overview" | "projects" | "skills" | "tools" | "approvals" | "credentials";
   const tabs: { id: Tab; label: string; short: string; icon: string; description: string }[] = [
     { id: "overview", label: "Ringkasan", short: "Ringkasan", icon: "home", description: "Koneksi server ini dan API token." },
-    { id: "projects", label: "Proyek", short: "Proyek", icon: "folder", description: "Konteks proyek yang dibagikan ke semua agent: ringkasan, serah terima, dan todo." },
+    { id: "projects", label: "Proyek", short: "Proyek", icon: "folder", description: "Konteks proyek yang dibagikan ke semua agent: ringkasan, memori, serah terima, todo, dan sinkronisasi." },
     { id: "skills", label: "Skill", short: "Skill", icon: "sparkles", description: "Skill dipasang sekali dan dipakai semua agent. Atur skill mana yang aktif untuk tiap proyek di panel Proyek." },
     { id: "tools", label: "Izin tool", short: "Tool", icon: "wrench", description: "Ditegakkan server ini untuk semua client MCP. Perubahan langsung terlihat juga di Toolsmith Console." },
     { id: "approvals", label: "Approval", short: "Approval", icon: "shield", description: "Setujui atau tolak pemanggilan tool. Keputusan dari sini atau dari Console sama-sama berlaku." },

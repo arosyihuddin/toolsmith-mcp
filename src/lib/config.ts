@@ -37,7 +37,9 @@ setDefault("TOOLSMITH_OAUTH_USERNAME", userConfig.oauth?.username);
 setDefault("TOOLSMITH_OAUTH_PASSWORD", userConfig.oauth?.password);
 setDefault("LOG_LEVEL", userConfig.logging?.level);
 setDefault("TOOLSMITH_LOG_DIR", userConfig.logging?.directory);
-if (existsSync(configFilePath) && nodeEnv === "production") { setDefault("TOOLSMITH_DATA_DIR", join(userRoot, "data")); setDefault("TOOLSMITH_TERMINAL_ROOT", join(userRoot, "workspace")); }
+// Interactive terminals start in the user's home (~) like a normal terminal app;
+// TOOLSMITH_TERMINAL_ROOT still overrides it. Agent commands keep defaultCwd below.
+if (existsSync(configFilePath) && nodeEnv === "production") { setDefault("TOOLSMITH_DATA_DIR", join(userRoot, "data")); }
 const transport = process.env.MCP_TRANSPORT ?? "http";
 if (transport !== "stdio" && transport !== "http" && transport !== "both") throw new Error("Invalid MCP_TRANSPORT: " + transport + ". Expected stdio, http, or both.");
 export const config = { nodeEnv, logLevel: process.env.LOG_LEVEL ?? "info", logDirectory: process.env.TOOLSMITH_LOG_DIR ? resolve(process.env.TOOLSMITH_LOG_DIR) : undefined, defaultCwd: process.env.TOOLSMITH_DEFAULT_CWD ?? (nodeEnv === "development" || nodeEnv === "test" ? process.cwd() : join(userRoot, "workspace")), transport, httpHost: process.env.MCP_HTTP_HOST ?? "127.0.0.1", httpPort: Number(process.env.MCP_HTTP_PORT ?? "48765"), httpPath: process.env.MCP_HTTP_PATH ?? "/mcp" } as const;

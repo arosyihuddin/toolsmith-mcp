@@ -75,7 +75,7 @@ Development runs read `config.yml` from the repository root. Installed productio
 | TOOLSMITH_DATA_DIR | Control-plane database directory. |
 | TOOLSMITH_ENCRYPTION_KEY | Config `security.encryption_key`. Stable secret of at least 32 characters that encrypts every stored secret: the sudo password, upstream MCP secrets and browser credentials. Keep it unchanged while encrypted data exists. The old name `TOOLSMITH_SUDO_ENCRYPTION_KEY` / `sudo_encryption_key` is still read. |
 | Admin account | Created through the built-in Toolsmith Initial Setup UI; password is stored as a scrypt hash. |
-| TOOLSMITH_TERMINAL_ROOT | Root for relative terminal paths. |
+| TOOLSMITH_TERMINAL_ROOT | Start folder of interactive terminals and root for relative terminal paths (default: home, `~`). |
 | TOOLSMITH_BROWSER_COMMAND_TIMEOUT_MS | Browser command timeout in milliseconds; defaults to 30000. |
 | MCP_PUBLIC_URL | Public HTTPS origin for OAuth discovery and callbacks; configured during Initial Setup or in config.yml. Unset disables remote OAuth. |
 | LOG_LEVEL | Log level; defaults to info. |

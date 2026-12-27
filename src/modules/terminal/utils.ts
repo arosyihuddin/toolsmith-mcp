@@ -9,6 +9,8 @@ export function workspaceCwd(input?: string) {
   // Absolute workspace paths are intentional (for example, the filesystem root `/`).
   // Keep relative paths scoped to the configured terminal root for backwards compatibility.
   if (input?.startsWith("/")) return resolve(input);
+  if (input === "~") return homedir();
+  if (input?.startsWith("~/")) return resolve(homedir(), input.slice(2));
   const target = resolve(root, input ?? ".");
   const rel = relative(root, target);
   if (rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith(sep)) {

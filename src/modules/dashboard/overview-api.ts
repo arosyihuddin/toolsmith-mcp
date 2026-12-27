@@ -1,4 +1,5 @@
 import { config } from "../../lib/config";
+import { TOOLSMITH_VERSION } from "../../lib/version";
 import { getSystemInfo } from "../system/info";
 import { listApprovals } from "../approval";
 import { countToolCallsToday, listToolCallLogPage, listToolCallLogs } from "../../control-plane/logs";
@@ -42,6 +43,7 @@ export async function handleOverviewApi(request: Request, url: URL): Promise<Res
         host: {
           system,
           service: {
+            version: TOOLSMITH_VERSION,
             transport: config.transport,
             httpHost: config.httpHost,
             httpPort: config.httpPort,

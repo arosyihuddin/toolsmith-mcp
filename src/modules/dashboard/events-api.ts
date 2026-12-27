@@ -1,4 +1,5 @@
 import os from "node:os";
+import { TOOLSMITH_VERSION } from "../../lib/version";
 import { subscribeDashboardEvents } from "./events";
 import { getProcessSnapshots } from "../process";
 import { config } from "../../lib/config";
@@ -59,6 +60,7 @@ async function getDashboardTelemetry(): Promise<unknown> {
         uptime_seconds: os.uptime(),
       },
       service: {
+        version: TOOLSMITH_VERSION,
         transport: config.transport,
         httpHost: config.httpHost,
         httpPort: config.httpPort,

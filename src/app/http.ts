@@ -4,6 +4,7 @@ import { createServer } from "../modules/mcp/server";
 import { disposeRegisteredTools, getActiveToolCallCount } from "../modules/mcp/tools/register.js";
 import { disposeLiveServer } from "../modules/mcp/tools/upstream.js";
 import { logger } from "../lib/logger";
+import { recordActivity, recordConnect, recordDisconnect } from "../control-plane/connections";
 import {
   DEFAULT_SESSION_IDLE_TIMEOUT_MS,
   HttpSessionManager,
@@ -25,6 +26,7 @@ async function disposeHttpSession(session: ManagedHttpSession, reason: string): 
     disposeRegisteredTools(session.server);
     disposeLiveServer(session.server);
   }
+  if (session.sessionId) recordDisconnect(session.sessionId, reason);
   logger.info({ sessionId: session.sessionId, reason, activeSessions: sessions.size }, "MCP HTTP session disposed");
 }
 
@@ -74,7 +76,12 @@ async function disposeUninitializedServer(
   }
 }
 
-export async function handleMcpHttpRequest(request: Request, oauthClientId?: string): Promise<Response> {
+/** Session IDs of the MCP clients connected right now. */
+export function activeMcpSessionIds(): Set<string> {
+  return new Set(sessions.ids());
+}
+
+export async function handleMcpHttpRequest(request: Request, oauthClientId?: string, remoteAddress?: string): Promise<Response> {
   const sessionId = request.headers.get("mcp-session-id");
 
   const startedAt = performance.now();
@@ -109,6 +116,7 @@ export async function handleMcpHttpRequest(request: Request, oauthClientId?: str
   if (sessionId) {
     const requestHandle = sessions.beginRequest(sessionId, oauthClientId);
     if (!requestHandle) return logResponse(unknownSessionResponse());
+    recordActivity(sessionId);
 
     try {
       const response = await requestHandle.session.transport.handleRequest(request);
@@ -183,6 +191,18 @@ export async function handleMcpHttpRequest(request: Request, oauthClientId?: str
     if (sessionIdForCleanup) {
       if (!transportClosed) {
         sessions.add(sessionIdForCleanup, session);
+        const client = server.server.getClientVersion();
+        recordConnect({
+          id: sessionIdForCleanup,
+          transport: "http",
+          clientName: client?.name,
+          clientVersion: client?.version,
+          protocolVersion: requestLog.protocolVersion ?? request.headers.get("mcp-protocol-version"),
+          userAgent: requestLog.clientInfo,
+          origin: requestLog.origin,
+          remoteAddress: request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || remoteAddress,
+          oauthClientId,
+        });
         logger.info(
           {
             event: "mcp_session_initialized",

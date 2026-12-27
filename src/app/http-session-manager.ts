@@ -193,6 +193,11 @@ export class HttpSessionManager {
   }
 
   /** Number of current sessions; superseded sessions are temporary handover leases. */
+  /** IDs of sessions that can still take requests. */
+  ids(): string[] {
+    return [...this.sessions.keys()];
+  }
+
   get size(): number {
     let current = 0;
     for (const session of this.sessions.values()) {

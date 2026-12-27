@@ -340,3 +340,25 @@ export const brainMemory = sqliteTable("brain_memory", {
   author: text("author").notNull(),
   updated: text("updated").notNull(),
 }, t => [primaryKey({ columns: [t.project, t.id] })]);
+
+/** History of MCP client connections (one row per session). */
+export const mcpConnections = sqliteTable(
+  "mcp_connections",
+  {
+    id: text("id").primaryKey(),
+    transport: text("transport").notNull(),
+    clientName: text("client_name"),
+    clientVersion: text("client_version"),
+    protocolVersion: text("protocol_version"),
+    userAgent: text("user_agent"),
+    origin: text("origin"),
+    remoteAddress: text("remote_address"),
+    auth: text("auth").notNull(),
+    oauthClientId: text("oauth_client_id"),
+    connectedAt: text("connected_at").notNull(),
+    lastActivityAt: text("last_activity_at").notNull(),
+    disconnectedAt: text("disconnected_at"),
+    closeReason: text("close_reason"),
+  },
+  (table) => [index("idx_mcp_connections_connected").on(table.connectedAt)],
+);

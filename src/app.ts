@@ -3,6 +3,7 @@ import { startSync } from "./modules/brain/replica";
 import { mkdir } from "node:fs/promises";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { handleMcpHttpRequest, closeMcpHttpSessions } from "./app/http";
+import { closeStaleConnections, recordConnect, recordDisconnect } from "./control-plane/connections";
 import { handleOAuthRequest, isOAuthEndpoint } from "./modules/auth/http";
 import { handleDashboardRequest } from "./modules/dashboard";
 import { authorizeViewRequest } from "./modules/remote-desktop/view-session";
@@ -34,12 +35,20 @@ export async function startApplication() {
   }
   await mkdir(config.defaultCwd, { recursive: true });
 
+  // Sessions left open by the previous run ended with it.
+  closeStaleConnections();
   const server = await createServer();
   let httpServer: ReturnType<typeof Bun.serve> | undefined;
 
   if (config.transport === "stdio" || config.transport === "both") {
     logger.info({ transport: "stdio" }, "Toolsmith server starting");
     const transport = new StdioServerTransport();
+    const stdioId = "stdio-" + crypto.randomUUID();
+    server.server.oninitialized = () => {
+      const client = server.server.getClientVersion();
+      recordConnect({ id: stdioId, transport: "stdio", clientName: client?.name, clientVersion: client?.version });
+    };
+    transport.onclose = () => recordDisconnect(stdioId, "stdio_closed");
     await server.connect(transport);
     logger.info({ transport: "stdio" }, "Toolsmith server connected");
   } else {
@@ -73,7 +82,7 @@ export async function startApplication() {
         if (authorization.failure) return authorization.failure;
 
         if (url.pathname === config.httpPath) {
-          return handleMcpHttpRequest(request, authorization.oauthClientId);
+          return handleMcpHttpRequest(request, authorization.oauthClientId, httpServer?.requestIP(request)?.address);
         }
 
         if (url.pathname === "/api/terminal/socket" && request.method === "GET") {

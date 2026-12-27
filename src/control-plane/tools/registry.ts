@@ -191,6 +191,7 @@ const staticTools: Omit<
   ["wait", "Agent Workflow", "low", "Wait for a bounded duration."],
   ["todo", "Agent Workflow", "medium", "Manage a session-scoped task list."],
   ["project_context", "Agent Workflow", "low", "Read the shared project context left by previous agents: summary, AGENTS.md/CLAUDE.md, handoffs, todos."],
+  ["project_memory", "Agent Workflow", "medium", "Search or save project decisions and knowledge."],
   ["project_summary", "Agent Workflow", "medium", "Replace or append to the shared project summary."],
   ["project_handoff", "Agent Workflow", "medium", "Leave a handoff note for the next agent on a project."],
   ["project_todo", "Agent Workflow", "medium", "Manage the project's todo list shared by every agent."],

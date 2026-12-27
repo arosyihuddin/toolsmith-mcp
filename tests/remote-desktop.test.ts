@@ -52,7 +52,7 @@ beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "ts-tailremote-"));
   const cli = join(dir, "tailremote");
   // A fake CLI: status, start/stop, direct token (read from a file so tests can rotate it).
-  writeFileSync(join(dir, "status.txt"), STATUS(fake.port));
+  writeFileSync(join(dir, "status.txt"), STATUS(fake.port!));
   writeFileSync(join(dir, "token.txt"), token);
   writeFileSync(cli, `#!/bin/sh
 case "$1" in
@@ -158,12 +158,12 @@ describe("remote desktop API", () => {
     // URL parsing already normalizes "..": it never reaches the proxy.
     expect(await call("/api/remote-desktop/view/../../etc/passwd")).toBeNull();
     expect((await call("/api/remote-desktop/view/a/%2e%2e%5c%2e%2e/b"))!.status).toBe(400);
-    writeFileSync(join(dir, "status.txt"), STATUS(fake.port, false));
+    writeFileSync(join(dir, "status.txt"), STATUS(fake.port!, false));
     resetRemoteDesktopProxyCache();
     const res = (await call("/api/remote-desktop/view/"))!;
     expect(res.status).toBe(409);
     expect((await res.json()).error).toContain("tidak berjalan");
-    writeFileSync(join(dir, "status.txt"), STATUS(fake.port));
+    writeFileSync(join(dir, "status.txt"), STATUS(fake.port!));
   });
 
   test("start and stop run the CLI", async () => {

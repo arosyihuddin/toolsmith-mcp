@@ -1,17 +1,16 @@
 /**
- * Fase 1 integration test: real FigCraft 0.8.0 over stdio, proxied
+ * Fase 1 integration test: real headless FigCraft over stdio, proxied
  * through an isolated Toolsmith instance (own port, own DATA_DIR,
  * own config file — the running Toolsmith 0.4.0 install and its
  * production database are never touched).
  *
- * Write tools are never executed here. open_file only opens a COPY
- * of a .figcraft file inside a temp read root; no write root is
- * configured, so FigCraft itself refuses writes.
+ * Only a generated test file and a separate empty output directory
+ * are visible to the headless upstream.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,14 +28,25 @@ const figCopy = join(figDir, "Test-copy.figcraft");
 
 let serverProcess: ReturnType<typeof Bun.spawn> | undefined;
 
+const cli = process.env.FIGCRAFT_CLI || Bun.which("figcraft-cli") || "figcraft-cli";
+const outputDir = join(workDir, "output");
+const cliEnv = { APPIMAGE_EXTRACT_AND_RUN: "1" };
+
+function runCli(...args: string[]) {
+  const result = Bun.spawnSync([cli, ...args], { env: { ...process.env, ...cliEnv } });
+  if (!result.success) throw new Error(result.stderr.toString() || "FigCraft CLI unavailable");
+  return result.stdout.toString().trim();
+}
+
 const FIGCRAFT = {
   id: "figcraft",
   name: "FigCraft",
   transport: "stdio",
-  command: "/home/era/Applications/figcraft-0.8.0-linux-x86_64.AppImage",
-  args: ["cli", "mcp"],
+  command: cli,
+  args: ["mcp", "--headless"],
+  env: cliEnv,
   readRoots: [figDir],
-  writeRoots: [],
+  writeRoots: [outputDir],
 };
 
 async function api(path: string, init: RequestInit = {}): Promise<{ status: number; body: any }> {
@@ -112,7 +122,10 @@ beforeAll(() => {
     ].join("\n"),
   );
   mkdirSync(figDir, { recursive: true });
-  copyFileSync("/home/era/Downloads/Test.figcraft", figCopy);
+  mkdirSync(outputDir);
+  const source = join(workDir, "sample.svg");
+  writeFileSync(source, '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64"><rect width="128" height="64" fill="green"/></svg>');
+  runCli("convert", source, figCopy);
   spawnServer();
 });
 
@@ -126,7 +139,7 @@ describe("upstream FigCraft via isolated Toolsmith", () => {
     await waitForServer();
     const bad = await api("/api/upstream", {
       method: "POST",
-      body: JSON.stringify({ ...FIGCRAFT, command: "figcraft" }),
+      body: JSON.stringify({ ...FIGCRAFT, command: "./figcraft" }),
     });
     expect(bad.status).toBe(400);
     const list = await api("/api/upstream");
@@ -134,15 +147,15 @@ describe("upstream FigCraft via isolated Toolsmith", () => {
     expect(list.body.servers).toEqual([]);
   }, 60000);
 
-  test("test-connection lists 18 FigCraft tools without saving", async () => {
+  test("test-connection lists 25 FigCraft tools without saving", async () => {
     const tested = await api("/api/upstream/figcraft/test", {
       method: "POST",
       body: JSON.stringify(FIGCRAFT),
     });
     expect(tested.status).toBe(200);
     expect(tested.body.serverInfo?.name).toBe("figcraft");
-    expect(tested.body.serverInfo?.version).toBe("0.8.0");
-    expect(tested.body.tools).toHaveLength(18);
+    expect(tested.body.serverInfo?.version).toBe(runCli("--version").split(" ").at(-1));
+    expect(tested.body.tools).toHaveLength(25);
     expect(tested.body.tools.map((tool: any) => tool.name)).toContain("list_commands");
     const list = await api("/api/upstream");
     expect(list.body.servers).toEqual([]);
@@ -152,29 +165,29 @@ describe("upstream FigCraft via isolated Toolsmith", () => {
     const created = await api("/api/upstream", { method: "POST", body: JSON.stringify(FIGCRAFT) });
     expect(created.status).toBe(201);
     expect(created.body.server?.status).toBe("connected");
-    expect(created.body.server?.toolCount).toBe(18);
+    expect(created.body.server?.toolCount).toBe(25);
     expect(created.body.server?.hasAuthSecret).toBe(false);
     expect("authSecret" in (created.body.server ?? {})).toBe(false);
     const detail = await api("/api/upstream/figcraft");
     expect(detail.status).toBe(200);
-    expect(detail.body.tools).toHaveLength(18);
+    expect(detail.body.tools).toHaveLength(25);
     const byName = new Map<string, any>(detail.body.tools.map((tool: any) => [tool.name, tool] as [string, any]));
     expect(byName.get("create_node")?.permission).toBe("require_approval");
     expect(byName.get("list_commands")?.permission).toBe("always_allow");
     expect(byName.get("inspect_document")?.permission).toBe("always_allow");
     const catalog = await api("/api/tools");
     const upstream = catalog.body.tools.filter((tool: any) => tool.category === "upstream");
-    expect(upstream).toHaveLength(18);
+    expect(upstream).toHaveLength(25);
     expect(upstream[0]?.group).toBe("FigCraft");
   }, 60000);
 
-  test("lists 46 tools via MCP and calls figcraft__list_commands", async () => {
+  test("lists native and upstream tools via MCP and calls figcraft__list_commands", async () => {
     const client = await createMcpClient();
     try {
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
-      expect(names).toHaveLength(77);
-      expect(names.filter((name) => name.startsWith("figcraft__"))).toHaveLength(18);
+      expect(names).toHaveLength(85);
+      expect(names.filter((name) => name.startsWith("figcraft__"))).toHaveLength(25);
       expect(names).toContain("figcraft__list_commands");
       expect(names).toContain("system_info");
       const result = await client.callTool({
@@ -189,7 +202,7 @@ describe("upstream FigCraft via isolated Toolsmith", () => {
     }
   }, 60000);
 
-  test("opens a copied .figcraft file and inspects it", async () => {
+  test("opens a generated .figcraft file and inspects it", async () => {
     const allowed = await api("/api/upstream/figcraft/tools/open_file", {
       method: "PATCH",
       body: JSON.stringify({ permission: "always_allow" }),
@@ -221,7 +234,7 @@ describe("upstream FigCraft via isolated Toolsmith", () => {
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
       expect(names).toContain("figcraft__list_commands");
-      expect(names).toHaveLength(77);
+      expect(names).toHaveLength(85);
     } finally {
       await client.close();
     }
@@ -232,7 +245,7 @@ describe("upstream FigCraft via isolated Toolsmith", () => {
     try {
       const listed = await after.listTools();
       const names = listed.tools.map((tool) => tool.name);
-      expect(names).toHaveLength(59);
+      expect(names).toHaveLength(60);
       expect(names.some((name) => name.startsWith("figcraft__"))).toBe(false);
     } finally {
       await after.close();

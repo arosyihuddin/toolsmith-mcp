@@ -1,4 +1,4 @@
-import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { uniqueIndex, index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const toolConfigs = sqliteTable(
   "tool_configs",
@@ -293,3 +293,50 @@ export const projectSkills = sqliteTable(
 );
 
 export type SkillRow = typeof skills.$inferSelect;
+
+// One local replica per project. A detached replica keeps its local materialized data.
+export const brainLinks = sqliteTable("brain_links", {
+  project: text("project").primaryKey().references(() => projects.id, { onDelete: "cascade" }),
+  brain: text("brain").notNull(),
+  replica: text("replica").notNull(),
+  mode: text("mode").notNull(),
+  categories: text("categories").notNull(),
+  endpoint: text("endpoint"),
+  credential: text("credential"),
+  cursor: integer("cursor").notNull().default(0),
+  checkpoint: text("checkpoint"),
+  state: text("state").notNull(),
+  synced: text("synced"),
+});
+
+export const brainPeers = sqliteTable("brain_peers", {
+  digest: text("digest").primaryKey(),
+  project: text("project").notNull().references(() => brainLinks.project, { onDelete: "cascade" }),
+  replica: text("replica"),
+  expires: integer("expires"),
+  revoked: integer("revoked").notNull().default(0),
+});
+
+export const brainEvents = sqliteTable("brain_events", {
+  seq: integer("seq").primaryKey({ autoIncrement: true }),
+  project: text("project").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  brain: text("brain").notNull(),
+  item: text("item").notNull(),
+  revision: text("revision").notNull(),
+  payload: text("payload").notNull(),
+  pending: integer("pending").notNull(),
+}, t => [
+  uniqueIndex("brain_revision").on(t.project, t.brain, t.revision),
+  index("brain_history").on(t.project, t.brain, t.item, t.seq),
+  index("brain_stream").on(t.project, t.brain, t.pending, t.seq),
+]);
+
+export const brainMemory = sqliteTable("brain_memory", {
+  project: text("project").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  id: text("id").notNull(),
+  kind: text("kind").notNull(),
+  content: text("content").notNull(),
+  revision: text("revision").notNull(),
+  author: text("author").notNull(),
+  updated: text("updated").notNull(),
+}, t => [primaryKey({ columns: [t.project, t.id] })]);

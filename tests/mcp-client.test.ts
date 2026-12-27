@@ -93,7 +93,7 @@ describe("MCP Streamable HTTP integration", () => {
     }
   }, 30_000);
 
-  test.skip("executes a native tool over HTTP (temporarily disabled)", async () => {
+  test("executes a native tool over HTTP", async () => {
     const { client, transport } = await createClient();
 
     try {

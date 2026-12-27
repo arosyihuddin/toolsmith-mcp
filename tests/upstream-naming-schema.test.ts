@@ -96,7 +96,7 @@ describe("upstream server validation", () => {
     id: "figcraft",
     name: "FigCraft",
     transport: "stdio",
-    command: "/home/era/Applications/figcraft-0.8.0-linux-x86_64.AppImage",
+    command: process.execPath,
     args: ["cli", "mcp"],
     readRoots: ["/tmp"],
     writeRoots: [],
@@ -125,7 +125,7 @@ describe("upstream server validation", () => {
   test("rejects bad ids, relative commands and bad urls", () => {
     expect(() => validateUpstreamServerInput({ ...figcraft, id: "FigCraft" })).toThrow(/id must be/);
     expect(() => validateUpstreamServerInput({ ...figcraft, id: "fig craft" })).toThrow(/id must be/);
-    expect(() => validateUpstreamServerInput({ ...figcraft, command: "figcraft" })).toThrow(/tidak ditemukan/);
+    expect(() => validateUpstreamServerInput({ ...figcraft, command: "figcraft-missing-test-binary" })).toThrow(/tidak ditemukan/);
     expect(() => validateUpstreamServerInput({ ...figcraft, command: "./figcraft" })).toThrow(/absolute path/);
     expect(() => validateUpstreamServerInput({ ...figcraft, readRoots: ["relative/path"] })).toThrow(/absolute paths/);
     expect(() =>
@@ -166,7 +166,7 @@ describe("upstream server id", () => {
     const { config } = validateUpstreamServerInput({
       name: "FigCraft",
       transport: "stdio",
-      command: "/home/era/Applications/figcraft-0.8.0-linux-x86_64.AppImage",
+      command: process.execPath,
       args: ["cli", "mcp"],
     });
     expect(config.id).toBe("figcraft");

@@ -1,6 +1,6 @@
 /** Bare command names (bun, npx, node) resolve to absolute paths. */
 import { describe, expect, test } from "bun:test";
-import { accessSync, constants as fsConstants } from "node:fs";
+import { mkdirSync, mkdtempSync, accessSync, constants as fsConstants } from "node:fs";
 import {
   commandSearchDirs,
   fnmNodeBinDirs,
@@ -43,7 +43,9 @@ describe("upstream command resolution", () => {
   });
 
   test("includes stable fnm installation directories without multishell paths", () => {
-    const dirs = fnmNodeBinDirs();
+    const home = mkdtempSync("/tmp/toolsmith-fnm-");
+    mkdirSync(home + "/.local/share/fnm/node-versions/v22/installation/bin", { recursive: true });
+    const dirs = fnmNodeBinDirs(home);
     expect(dirs.some((dir) => dir.includes("/.local/share/fnm/node-versions/") && dir.endsWith("/installation/bin"))).toBe(true);
     expect(dirs.every((dir) => !dir.includes("multishell"))).toBe(true);
   });

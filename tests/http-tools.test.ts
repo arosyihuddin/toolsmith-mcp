@@ -37,7 +37,7 @@ const browserTools = [
   "browser_list_credentials", "browser_fill_credential",
 ] as const;
 
-const projectTools = ["project_context", "project_summary", "project_handoff", "project_todo", "skill_list", "skill_load"] as const;
+const projectTools = ["project_context", "project_memory", "project_summary", "project_handoff", "project_todo", "skill_list", "skill_load"] as const;
 
 async function waitForServer() {
   for (let i = 0; i < 100; i++) {
@@ -157,7 +157,7 @@ describe("MCP Streamable HTTP tool coverage", () => {
       const readContent = read.content as Array<{ type: string; text?: string }> | undefined;
       expect(readContent?.some((item) => item.text?.includes("package.json"))).toBe(true);
 
-      const rangedRead = await callTool(client, "read", { path: "~/Documents/Rosik/toolsmith/toolsmith-mcp/package.json:1-2" });
+      const rangedRead = await callTool(client, "read", { path: join(root, "package.json:1-2") });
       expect(rangedRead.isError).not.toBe(true);
       const rangedContent = rangedRead.content as Array<{ type: string; text?: string }> | undefined;
       expect(rangedContent?.some((item) => item.text?.includes("1:{" ) && item.text?.includes("2:  "))).toBe(true);

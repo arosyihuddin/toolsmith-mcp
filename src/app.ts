@@ -1,3 +1,5 @@
+import { handleReplication } from "./modules/brain/hub";
+import { startSync } from "./modules/brain/replica";
 import { mkdir } from "node:fs/promises";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { handleMcpHttpRequest, closeMcpHttpSessions } from "./app/http";
@@ -50,6 +52,7 @@ export async function startApplication() {
       port: config.httpPort,
       async fetch(request) {
         const url = new URL(request.url);
+        if (url.pathname.startsWith("/brain/v1/")) return handleReplication(request, url.pathname.slice("/brain/v1/".length));
         if (isOAuthEndpoint(url.pathname)) return handleOAuthRequest(request);
 
         if (url.pathname === "/browser/ws" && request.method === "GET") {
@@ -115,11 +118,13 @@ export async function startApplication() {
     );
   }
 
+  const stopSync = startSync();
   let shutdownPromise: Promise<void> | undefined;
   const shutdown = (signal: string) => {
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {
       logger.info({ signal }, "Toolsmith server shutting down");
+      stopSync();
       httpServer?.stop();
       await stopAllTunnels();
       await closeMcpHttpSessions();

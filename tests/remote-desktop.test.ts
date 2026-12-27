@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { handleRemoteDesktopApi } from "../src/modules/dashboard/remote-desktop-api";
 import { resetRemoteDesktopProxyCache, rewriteHtml, rewriteScript, viewBase } from "../src/modules/remote-desktop/proxy";
 import { compareVersions, isSupportedVersion, parseStatus, setTailRemoteBinary } from "../src/modules/remote-desktop/tailremote";
+import { authorizeViewRequest, clearViewSessions, VIEW_COOKIE } from "../src/modules/remote-desktop/view-session";
 
 const STATUS = (port: number, running = true, version = "2.5.1") => `TailRemote ${version} (linux/hyprland)
 Status:     ${running ? "Running" : "Stopped"}
@@ -201,5 +202,62 @@ describe("remote desktop API", () => {
     expect((await call("/api/remote-desktop/stop", { method: "POST" }))!.status).toBe(200);
     expect(await Bun.file(join(dir, "actions.txt")).text()).toBe("start\nstop\n");
     expect((await call("/api/remote-desktop/start"))!.status).toBe(405);
+  });
+});
+
+describe("viewer sessions for the mobile app", () => {
+  const ask = (path: string, headers: Record<string, string> = {}) => {
+    const request = new Request("http://toolsmith.local" + path, { headers });
+    return { request, url: new URL(request.url) };
+  };
+  const ticketFor = async () => {
+    const res = await call("/api/remote-desktop/view-ticket", { method: "POST" });
+    expect(res!.status).toBe(200);
+    return await res!.json() as { ticket: string; path: string; expiresInSeconds: number };
+  };
+
+  test("a ticket is exchanged once for a viewer-only cookie", async () => {
+    clearViewSessions();
+    const { ticket, path, expiresInSeconds } = await ticketFor();
+    expect(path).toBe("/api/remote-desktop/view/?ticket=" + ticket);
+    expect(expiresInSeconds).toBe(60);
+
+    const first = ask(path);
+    const exchanged = authorizeViewRequest(first.request, first.url) as Response;
+    expect(exchanged.status).toBe(303);
+    expect(exchanged.headers.get("location")).toBe("/api/remote-desktop/view/");
+    const cookie = exchanged.headers.get("set-cookie")!;
+    expect(cookie).toContain(VIEW_COOKIE + "=");
+    expect(cookie).toContain("Path=/api/remote-desktop/view");
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).not.toContain("Secure"); // plain http here; https and x-forwarded-proto add it
+
+    const again = ask(path);
+    expect((authorizeViewRequest(again.request, again.url) as Response).status).toBe(403);
+
+    const session = cookie.split(";")[0]!;
+    const viewer = ask("/api/remote-desktop/view/app.js", { cookie: "other=1; " + session });
+    expect(authorizeViewRequest(viewer.request, viewer.url)).toBe("session");
+  });
+
+  test("the cookie opens nothing outside the viewer, and nothing without a valid session", () => {
+    const status = ask("/api/remote-desktop", { cookie: VIEW_COOKIE + "=whatever-value-that-is-long" });
+    expect(authorizeViewRequest(status.request, status.url)).toBeNull();
+    const forged = ask("/api/remote-desktop/view/", { cookie: VIEW_COOKIE + "=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" });
+    expect(authorizeViewRequest(forged.request, forged.url)).toBeNull();
+    const plain = ask("/api/remote-desktop/view/");
+    expect(authorizeViewRequest(plain.request, plain.url)).toBeNull();
+    const junk = ask("/api/remote-desktop/view/?ticket=../../etc");
+    expect((authorizeViewRequest(junk.request, junk.url) as Response).status).toBe(403);
+  });
+
+  test("Secure is set behind HTTPS", async () => {
+    const { path } = await ticketFor();
+    const secure = ask(path, { "x-forwarded-proto": "https" });
+    expect((authorizeViewRequest(secure.request, secure.url) as Response).headers.get("set-cookie")).toContain("Secure");
+  });
+
+  test("view-ticket only answers POST", async () => {
+    expect((await call("/api/remote-desktop/view-ticket"))!.status).toBe(405);
   });
 });

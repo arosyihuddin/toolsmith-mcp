@@ -5,6 +5,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { handleMcpHttpRequest, closeMcpHttpSessions } from "./app/http";
 import { handleOAuthRequest, isOAuthEndpoint } from "./modules/auth/http";
 import { handleDashboardRequest } from "./modules/dashboard";
+import { authorizeViewRequest } from "./modules/remote-desktop/view-session";
+import { proxyRemoteDesktopView } from "./modules/remote-desktop/proxy";
 import { createServer } from "./modules/mcp/server";
 import { terminalManager } from "./modules/terminal";
 import { browserClientManager } from "./modules/browser";
@@ -60,6 +62,12 @@ export async function startApplication() {
           if (httpServer?.upgrade(request, { data: { kind: "browser", request } })) return;
           return new Response("WebSocket upgrade failed", { status: 400 });
         }
+
+        // The TailRemote viewer in a WebView cannot send the token on its own
+        // requests: a one-time ticket turns into a viewer-only cookie.
+        const viewer = authorizeViewRequest(request, url);
+        if (viewer === "session") return proxyRemoteDesktopView(request, url);
+        if (viewer) return viewer;
 
         const authorization = await authorizeHttpRequest(request, url.pathname === config.httpPath);
         if (authorization.failure) return authorization.failure;

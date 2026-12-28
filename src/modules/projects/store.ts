@@ -18,6 +18,7 @@ export { detectRoot, findProjectForPath } from "./paths";
 import { basename, join, resolve } from "node:path";
 import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { capture } from "../brain/local";
+import { emitDashboardEvent } from "../dashboard/events";
 import { linkFor, check } from "../brain/journal";
 import { sqlite, db } from "../../control-plane/db";
 import {
@@ -67,6 +68,7 @@ export function getProject(id: string): ProjectView {
 }
 
 export function createProject(input: { root: string; name?: string }, agent = "Console"): ProjectView {
+  changed(null);
   const root = canonical(String(input.root || "").trim());
   if (!input.root || !existsSync(root) || !statSync(root).isDirectory()) throw new ProjectError("Folder proyek tidak ditemukan: " + input.root);
   const clash = db.select().from(projects).where(eq(projects.root, root)).get();
@@ -91,10 +93,12 @@ export function ensureProject(path: string, agent: string): ProjectRow {
   const clash = db.select().from(projects).where(eq(projects.root, root)).get();
   if (clash) return clash;
   createProject({ root }, agent);
+  changed(null);
   return db.select().from(projects).where(eq(projects.root, root)).get()!;
 }
 
 export function updateProject(id: string, patch: { name?: string; summary?: string }, agent: string): ProjectView {
+  changed(id);
   return sqlite.transaction(() => {
     const row = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!row) throw new ProjectError("Proyek tidak ditemukan.", 404);
@@ -117,6 +121,7 @@ export function updateProject(id: string, patch: { name?: string; summary?: stri
 }
 
 export function deleteProject(id: string) {
+  changed(null);
   return sqlite.transaction(() => {
     check(!linkFor(id), "Putuskan tautan Brain sebelum menghapus proyek");
     getProject(id);
@@ -129,6 +134,24 @@ export function deleteProject(id: string) {
 
 function touch(projectId: string, agent: string) {
   db.update(projects).set({ lastAgent: agent, lastActiveAt: now() }).where(eq(projects.id, projectId)).run();
+  changed(projectId);
+}
+
+/*
+ * Console and app pages showing projects refresh on this event instead of a
+ * timer. Agents can write many times a second (every edit is activity), so
+ * one event per project is sent at most every half second, after the burst.
+ */
+const pendingChanges = new Map<string, ReturnType<typeof setTimeout>>();
+function changed(projectId: string | null) {
+  const key = projectId ?? "*";
+  if (pendingChanges.has(key)) return;
+  const timer = setTimeout(() => {
+    pendingChanges.delete(key);
+    emitDashboardEvent({ type: "project.updated", data: projectId ? { project: projectId } : {} });
+  }, 500);
+  timer.unref?.();
+  pendingChanges.set(key, timer);
 }
 
 // ---- repo docs ---------------------------------------------------------------
@@ -226,6 +249,7 @@ export function listNotes(projectId: string, limit = 50): NoteView[] {
 }
 
 export function updateNote(projectId: string, noteId: string, patch: { summary?: string; pinned?: boolean; next?: unknown; done?: unknown }, actor = "Console"): NoteView {
+  changed(projectId);
   return sqlite.transaction(() => {
     const row = db.select().from(projectNotes).where(and(eq(projectNotes.id, noteId), eq(projectNotes.projectId, projectId))).get();
     if (!row) throw new ProjectError("Catatan tidak ditemukan.", 404);
@@ -245,6 +269,7 @@ export function updateNote(projectId: string, noteId: string, patch: { summary?:
 }
 
 export function deleteNote(projectId: string, noteId: string, actor = "Console") {
+  changed(projectId);
   return sqlite.transaction(() => {
     const row = db.select().from(projectNotes).where(and(eq(projectNotes.id, noteId), eq(projectNotes.projectId, projectId))).get();
     if (!row) throw new ProjectError("Catatan tidak ditemukan.", 404);
@@ -300,6 +325,7 @@ export function updateTodo(projectId: string, todoId: string, patch: { title?: s
 }
 
 export function deleteTodo(projectId: string, todoId: string, actor = "Console") {
+  changed(projectId);
   return sqlite.transaction(() => {
     const row = db.select().from(projectTodos).where(and(eq(projectTodos.id, todoId), eq(projectTodos.projectId, projectId))).get();
     if (!row) throw new ProjectError("Todo tidak ditemukan.", 404);
@@ -378,6 +404,7 @@ export function listActivity(projectId: string, limit = 100): ProjectActivityRow
  * automatic note, so the next agent still sees what happened.
  */
 export function materializeAutoNotes(projectId: string, idleMs = AUTO_NOTE_IDLE_MS) {
+  changed(projectId);
   const rows = db.select().from(projectActivity)
     .where(and(eq(projectActivity.projectId, projectId), isNotNull(projectActivity.sessionId))).all()
     .filter((r) => CHANGE_TOOLS.has(r.action) || COMMAND_TOOLS.has(r.action));

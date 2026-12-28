@@ -7,6 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { config } from "../../../lib/config";
 import { registerExposedTool } from "./register";
 import { errorMessage, errorResult, result } from "./shared";
+import { inScope } from "../../../lib/command-scope";
 import { registerManagedProcess, terminateProcessGroup } from "../../process";
 import { resolveWorkspacePath } from "../../../lib/workspace-path";
 import { assertSafePathWithinRoot, atomicWriteFile, walkPinnedFiles } from "../../../lib/secure-filesystem";
@@ -46,7 +47,8 @@ async function writeState(path: string, value: unknown) {
 function run(command: string, args: string[], cwd = base, timeoutMs = 15000, input?: string, signal?: AbortSignal) {
   return new Promise<{ code: number; stdout: string; stderr: string; stdoutTruncated: boolean }>((resolvePromise, reject) => {
     if (signal?.aborted) { reject(new Error("Command cancelled before start: " + command)); return; }
-    const child = spawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32", env: process.env });
+    const scoped = inScope(command, args, "Agent code");
+    const child = spawn(scoped.command, scoped.args, { cwd, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32", env: scoped.env });
     const processHandle = child.pid ? registerManagedProcess({ pid: child.pid, source: "eval", kind: "command", label: "Code execution", cwd, stop: () => new Promise<void>((resolveStop) => { if (child.exitCode !== null) return resolveStop(); child.once("close", () => resolveStop()); terminate("SIGTERM"); }) }) : undefined;
     const out: Buffer[] = []; const err: Buffer[] = []; let outSize = 0; let errSize = 0; let stdoutTruncated = false;
     const append = (target: Buffer[], chunk: Buffer, current: number, limit: number) => { const kept = chunk.subarray(0, Math.max(0, limit - current)); if (kept.length) target.push(kept); return current + kept.length; };

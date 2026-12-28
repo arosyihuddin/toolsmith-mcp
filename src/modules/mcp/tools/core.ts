@@ -10,6 +10,7 @@ import { registerExposedTool } from "./register";
 import { config } from "../../../lib/config";
 import { errorMessage, errorResult, result } from "./shared";
 import { registerManagedProcess, terminateProcessGroup } from "../../process";
+import { inScope } from "../../../lib/command-scope";
 import { parseFileLineRange, resolveWorkspacePath } from "../../../lib/workspace-path";
 import { assertSafePathWithinRoot, atomicWriteFile, readRegularFile, withSafePath } from "../../../lib/secure-filesystem";
 
@@ -166,9 +167,11 @@ export function registerCoreTools(server: McpServer) {
       try {
         if (extra.signal?.aborted)
           return errorResult("Command aborted before start.");
-        proc = spawn("bash", ["-lc", command], {
+        // Own systemd scope: daemons the command leaves behind are not counted as Toolsmith's.
+        const scoped = inScope("bash", ["-lc", command], "Agent bash");
+        proc = spawn(scoped.command, scoped.args, {
           cwd: workspacePath(),
-          env: process.env,
+          env: scoped.env,
           stdio: ["ignore", "pipe", "pipe"],
           detached: process.platform !== "win32",
         });

@@ -1,3 +1,4 @@
+import { inScope } from "../../lib/command-scope";
 import { randomUUID } from "node:crypto";
 import { relative, sep } from "node:path";
 
@@ -48,13 +49,12 @@ export class TerminalManager {
     let record: TerminalRecord | undefined;
     const env = processEnv();
     const shell = env.SHELL?.trim() || "/bin/sh";
-    const process = Bun.spawn([shell, "-i"], {
+    // Each terminal gets its own systemd scope, so what runs in it is counted
+    // separately from Toolsmith and survivors stay visible after it closes.
+    const scoped = inScope(shell, ["-i"], "Terminal", { ...env, TERM: "xterm-256color", COLORTERM: "truecolor" });
+    const process = Bun.spawn([scoped.command, ...scoped.args], {
       cwd: target,
-      env: {
-        ...env,
-        TERM: "xterm-256color",
-        COLORTERM: "truecolor",
-      },
+      env: scoped.env as Record<string, string>,
       detached: true,
       terminal: {
         cols: 120,

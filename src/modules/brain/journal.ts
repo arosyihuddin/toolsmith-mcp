@@ -1,3 +1,4 @@
+import { emitBrainChange } from "./events";
 import { z } from "zod";
 import { sqlite } from "../../control-plane/db";
 import type { brainLinks } from "../../control-plane/db/schema";
@@ -223,6 +224,7 @@ export function commit(
   });
   if (shared) check(shareable(event), "Data sensitif atau path absolut. Tinjau isi sebelum berbagi.", 422);
   append(project, brain, event, !!shared && link.mode === "replica", resolving);
+  emitBrainChange({ project, brain, origin: event.origin, source: "local" });
   return event.revision;
 }
 

@@ -4,6 +4,8 @@ import { allowed, append, check, eventSchema, linkFor, now, shareable, type Chan
 import { inventory, selection, status } from "./local";
 import { archiveStream, audit, createLink, journalPage, page, secret, token } from "./hub";
 import { ProjectError } from "./shared";
+import { emitBrainChange, onBrainChange } from "./events";
+import { emitDashboardEvent } from "../dashboard/events";
 
 export const pairing = z.object({ endpoint: z.url(), brain: z.uuid(), invitation: secret, categories: selection });
 type Pairing = z.infer<typeof pairing>;
@@ -119,6 +121,7 @@ export async function sync(project: string) {
   if (busy.has(project)) return status(project);
   const link = linkFor(project);
   check(link?.mode === "replica" && link.endpoint && link.credential, "Replika tidak aktif");
+  const stateBefore = link.state;
   busy.add(project);
   try {
     const identity = { brain: link.brain, replica: link.replica };
@@ -140,6 +143,7 @@ export async function sync(project: string) {
     });
     const result = page.parse(response);
     sqlite.transaction(() => apply(link, sent, result))();
+    if (result.entries.length) emitBrainChange({ project, brain: link.brain, source: "remote" });
   } catch (error) {
     const code = error instanceof ProjectError ? error.status : 0;
     const state =
@@ -160,6 +164,9 @@ export async function sync(project: string) {
       ]);
   } finally {
     busy.delete(project);
+    // Online, offline, revoked: the console shows the state, so tell it when it changes.
+    if (linkFor(project)?.state !== stateBefore) emitDashboardEvent({ type: "brain.updated", data: { project, source: "state" } });
+    followUp(project);
   }
   return status(project);
 }
@@ -255,33 +262,164 @@ export async function disconnect(link: Link, keepPending: boolean) {
   return sync(project);
 }
 
-export function startSync() {
-  const retry = new Map<string, { at: number; delay: number }>();
-  const timer = setInterval(() => {
-    const replicas = sqlite
-      .query<Link, []>(
-        `SELECT * FROM brain_links WHERE mode='replica'
-      AND state IN ('ready','offline','pending','disconnecting')`,
-      )
-      .all();
-    for (const link of replicas) {
-      const previous = retry.get(link.replica);
-      if (busy.has(link.project) || (previous && previous.at > Date.now())) continue;
-      void sync(link.project)
-        .then((info) => {
-          const state = "state" in info ? info.state : "local";
-          const delay =
-            state === "offline" || state === "disconnecting"
-              ? Math.min((previous?.delay ?? 1000) * 2, 60000)
-              : state === "pending"
-                ? 0
-                : 5000;
-          if (state === "local") retry.delete(link.replica);
-          else retry.set(link.replica, { at: Date.now() + delay, delay });
-        })
-        .catch(() => console.warn("Brain sync unavailable"));
+/* ------------------------------ event-driven sync ------------------------------ */
+
+/**
+ * Replicas sync when something changed, never on a timer:
+ * - a local write to a shared brain schedules a sync shortly after (several
+ *   writes in a row share one);
+ * - each replica keeps one watch stream open to its hub, and the hub announces
+ *   new journal entries on it;
+ * - a sync that leaves work behind (more pages, offline hub, pending leave)
+ *   schedules its own follow-up, backing off while the hub is unreachable.
+ * Only a hub too old for watch streams is asked on a slow schedule.
+ */
+const LOCAL_DEBOUNCE_MS = 300;
+const LEGACY_INTERVAL_MS = 30_000;
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const backoff = new Map<string, number>();
+const streams = new Map<string, { replica: string; controller: AbortController }>();
+let running = false;
+
+function replicaLinks() {
+  return sqlite.query<Link, []>("SELECT * FROM brain_links WHERE mode='replica'").all();
+}
+
+function schedule(project: string, delay: number) {
+  if (!running) return;
+  const existing = timers.get(project);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => { timers.delete(project); void runSync(project); }, delay);
+  timer.unref?.();
+  timers.set(project, timer);
+}
+
+async function runSync(project: string) {
+  if (busy.has(project)) { schedule(project, 500); return; }
+  await sync(project).catch(() => {});
+}
+
+/**
+ * Whatever started a sync (an event, the console's retry, join or disconnect),
+ * what is left decides the next one: more pages right away, an unreachable hub
+ * or a pending leave with backoff, nothing once it is in step.
+ */
+function followUp(project: string) {
+  if (!running) return;
+  const state = linkFor(project)?.state;
+  if (state === "pending") { backoff.delete(project); schedule(project, 0); }
+  else if (state === "offline" || state === "disconnecting") {
+    const delay = Math.min((backoff.get(project) ?? 500) * 2, 60_000);
+    backoff.set(project, delay);
+    schedule(project, delay);
+  } else backoff.delete(project);
+  queueMicrotask(reconcile);
+}
+
+/** Open a watch stream to the hub; returns false when the hub has no watch support. */
+async function watch(link: Link, signal: AbortSignal): Promise<"closed" | "unsupported" | "denied"> {
+  check(link.endpoint && link.credential, "Replika tidak aktif");
+  const response = await fetch(new URL("/brain/v1/watch", link.endpoint), {
+    method: "POST",
+    redirect: "error",
+    signal,
+    headers: { "content-type": "application/json", authorization: "Bearer " + link.credential, accept: "text/event-stream" },
+    body: JSON.stringify({ protocol: 1, brain: link.brain, replica: link.replica }),
+  });
+  if (response.status === 404 || response.status === 405 || response.status === 400) return "unsupported";
+  if (response.status === 403) return "denied";
+  if (!response.ok || !response.body) throw new Error("watch " + response.status);
+  // Connected: catch up once on anything missed while the stream was down.
+  backoff.delete("watch:" + link.replica);
+  schedule(link.project, 0);
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let index: number;
+    while ((index = buffer.indexOf("\n\n")) >= 0) {
+      const message = buffer.slice(0, index);
+      buffer = buffer.slice(index + 2);
+      const data = message.split("\n").find((line) => line.startsWith("data:"))?.slice(5).trim();
+      if (!data) continue;
+      try {
+        const { seq } = JSON.parse(data) as { seq?: number };
+        const current = linkFor(link.project);
+        if (typeof seq === "number" && current?.replica === link.replica && seq > current.cursor) schedule(link.project, 0);
+      } catch {}
     }
-  }, 1000);
-  timer.unref();
-  return () => clearInterval(timer);
+    if (buffer.length > 64_000) buffer = "";
+  }
+  return "closed";
+}
+
+function startWatch(link: Link) {
+  const controller = new AbortController();
+  streams.set(link.project, { replica: link.replica, controller });
+  const key = "watch:" + link.replica;
+  void (async () => {
+    while (running && !controller.signal.aborted) {
+      let result: "closed" | "unsupported" | "denied" | "error" = "error";
+      const opened = Date.now();
+      try { result = await watch(link, controller.signal); } catch { result = "error"; }
+      if (controller.signal.aborted || !running) break;
+      if (result === "denied") {
+        // A revoked replica fails its exchange too, and sync records that. A hub
+        // from before watch streams also answers 403 to the unknown route while
+        // its exchange still works: that one is asked on a slow schedule instead.
+        await sync(link.project).catch(() => {});
+        const state = linkFor(link.project)?.state;
+        if (state !== "ready" && state !== "pending") break;
+        result = "unsupported";
+      }
+      if (result === "unsupported") { schedule(link.project, LEGACY_INTERVAL_MS); await sleep(LEGACY_INTERVAL_MS, controller.signal); continue; }
+      // A stream that stayed up a while was healthy: reconnect quickly. Otherwise back off.
+      const delay = Date.now() - opened > 30_000 ? 1_000 : Math.min((backoff.get(key) ?? 500) * 2, 60_000);
+      backoff.set(key, delay);
+      await sleep(delay, controller.signal);
+    }
+  })();
+}
+
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+}
+
+/** Keep one watch stream per active replica link, and none for links that are gone. */
+function reconcile() {
+  if (!running) return;
+  const links = new Map(replicaLinks().map((link) => [link.project, link]));
+  for (const [project, stream] of streams) {
+    const link = links.get(project);
+    if (!link || link.replica !== stream.replica || !["ready", "offline", "pending"].includes(link.state)) {
+      stream.controller.abort();
+      streams.delete(project);
+    }
+  }
+  for (const link of links.values()) {
+    if (["ready", "offline", "pending"].includes(link.state) && !streams.has(link.project)) startWatch(link);
+  }
+}
+
+export function startSync() {
+  running = true;
+  const unsubscribe = onBrainChange((change) => {
+    if (change.source !== "local") return;
+    const link = linkFor(change.project);
+    if (link?.mode === "replica" && link.brain === change.brain) schedule(change.project, LOCAL_DEBOUNCE_MS);
+  });
+  // Startup: bring every replica up to date once, then wait for events.
+  for (const link of replicaLinks()) if (["ready", "offline", "pending", "disconnecting"].includes(link.state)) schedule(link.project, 0);
+  reconcile();
+  return () => {
+    running = false;
+    unsubscribe();
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+    for (const stream of streams.values()) stream.controller.abort();
+    streams.clear();
+  };
 }

@@ -4,7 +4,9 @@ export type DashboardEventType =
   | "approval.cleared"
   | "tool_call.created"
   | "tool_call.updated"
-  | "process.updated";
+  | "process.updated"
+  | "brain.updated"
+  | "project.updated";
 
 export type DashboardEvent = {
   type: DashboardEventType;

@@ -1,4 +1,4 @@
-import { handleReplication } from "./modules/brain/hub";
+import { closeWatchStreams, handleReplication } from "./modules/brain/hub";
 import { startSync } from "./modules/brain/replica";
 import { mkdir } from "node:fs/promises";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -142,6 +142,7 @@ export async function startApplication() {
     shutdownPromise = (async () => {
       logger.info({ signal }, "Toolsmith server shutting down");
       stopSync();
+      closeWatchStreams();
       httpServer?.stop();
       await stopAllTunnels();
       await closeMcpHttpSessions();

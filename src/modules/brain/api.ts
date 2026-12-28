@@ -4,7 +4,7 @@ import { ambiguousFiles } from "../projects/paths";
 import { getProject, listActivity } from "../projects/store";
 import { allowed, categories, check, commit, conflicts, content, history, itemKey, linkFor } from "./journal";
 import { inventory, memoryInput, search, selection, status, writeMemory } from "./local";
-import { audit, createLink, invite } from "./hub";
+import { audit, createLink, invite, peerRevoked } from "./hub";
 import { disconnect, join, pairing, preview, recover, sync } from "./replica";
 import { ProjectError } from "./shared";
 
@@ -90,6 +90,7 @@ async function write(project: string, action: string, body: Record<string, unkno
       const result = sqlite.run("UPDATE brain_peers SET revoked=1 WHERE project=? AND replica=?", [project, replica]);
       check(result.changes, "Replika tidak ditemukan", 404);
       audit(project, "brain_revoke", replica);
+      peerRevoked(replica);
       return { revoked: true };
     }
     case "resolve": {

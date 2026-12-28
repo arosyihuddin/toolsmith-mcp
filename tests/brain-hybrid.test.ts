@@ -303,3 +303,61 @@ test("restoring an older hub preserves queued deletions, revisions and acknowled
     await replica.stop();
   }
 }, 30000);
+
+test("replicas sync on change, not on a timer", async () => {
+  const hub = runtime(),
+    laptop = runtime();
+  let exchanges = 0,
+    watches = 0;
+  // Counts what the replica asks the hub; watch streams are passed through as they are.
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path.endsWith("/exchange")) exchanges++;
+      if (path.endsWith("/watch")) watches++;
+      return fetch(hub.base + path, { method: "POST", headers: req.headers, body: await req.text() });
+    },
+  });
+  try {
+    await hub.start();
+    await laptop.start();
+    const categories = ["todo"];
+    await hub.brain("hub", { categories, confirm: true });
+    await laptop.brain("join", { ...(await hub.brain("invite", {})), categories, endpoint: proxy.url.origin, confirm: true });
+    for (let i = 0; i < 40 && !watches; i++) await Bun.sleep(50);
+    expect(watches).toBe(1);
+
+    // Idle: nothing changed, so nothing is asked.
+    await Bun.sleep(500);
+    const idle = exchanges;
+    await Bun.sleep(2500);
+    expect(exchanges).toBe(idle);
+
+    // A change on the hub reaches the replica through the watch stream.
+    const hubProject = (await hub.detail()).project.id;
+    const started = Date.now();
+    await hub.api("/api/projects/" + hubProject + "/todos", { title: "pushed from hub" }, 201);
+    for (let i = 0; i < 60 && !(await laptop.detail()).todos.length; i++) await Bun.sleep(25);
+    expect((await laptop.detail()).todos[0]?.title).toBe("pushed from hub");
+    expect(Date.now() - started).toBeLessThan(1500);
+
+    // A change on the replica is sent right away.
+    const laptopProject = (await laptop.detail()).project.id;
+    await laptop.api("/api/projects/" + laptopProject + "/todos", { title: "sent from laptop" }, 201);
+    for (let i = 0; i < 60 && (await hub.detail()).todos.length < 2; i++) await Bun.sleep(25);
+    expect((await hub.detail()).todos.map((todo: { title: string }) => todo.title).sort()).toEqual(["pushed from hub", "sent from laptop"]);
+
+    // And then quiet again.
+    await Bun.sleep(500);
+    const after = exchanges;
+    await Bun.sleep(2000);
+    expect(exchanges).toBe(after);
+  } finally {
+    proxy.stop(true);
+    await hub.stop();
+    await laptop.stop();
+  }
+}, 30000);

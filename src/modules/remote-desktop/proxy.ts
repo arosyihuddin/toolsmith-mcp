@@ -79,9 +79,42 @@ export function shimScript(base: string): string {
     "})();</script>";
 }
 
+/**
+ * "Computer cursor" option. TailRemote's viewer draws its own cursor and asks
+ * the host to hide the real one (showCursor: false on /api/offer and on each
+ * display switch). Hyprland has one cursor for every output, so while a
+ * session runs the host's cursor disappears from all monitors, which is wrong
+ * when the phone is only a second screen and the host's own mouse is used.
+ *
+ * When the option is on, this script sends showCursor: true instead, and
+ * window.__tsmSetShowCursor(on) changes it for the running session through
+ * TailRemote's POST /api/sessions/<id>/stream. The choice comes from
+ * window.__tsmShowCursor (set by the mobile app before the page loads) or from
+ * localStorage "toolsmith.remoteShowCursor" (the console, same origin).
+ * Runs after shimScript, so its fetch already prefixes the proxy base.
+ */
+export function cursorScript(): string {
+  return "<script>(function(){var K='toolsmith.remoteShowCursor',on=false,sid=null;" +
+    "try{on=window.__tsmShowCursor!==undefined?!!window.__tsmShowCursor:localStorage.getItem(K)==='1';}catch(e){}" +
+    "var f=window.fetch;if(!f)return;" +
+    "function path(i){try{return new URL(typeof i==='string'?i:i.url,location.href).pathname;}catch(e){return '';}}" +
+    "window.fetch=function(i,o){var p=path(i),m=((o&&o.method)||'GET').toUpperCase();" +
+    "var offer=m==='POST'&&/\\/api\\/offer$/.test(p),disp=m==='POST'&&/\\/api\\/sessions\\/[^/]+\\/display$/.test(p);" +
+    "if((offer||disp)&&on&&o&&typeof o.body==='string'){try{var b=JSON.parse(o.body);b.showCursor=true;o=Object.assign({},o,{body:JSON.stringify(b)});}catch(e){}}" +
+    "var r=f.call(this,i,o);" +
+    "if(offer)r.then(function(res){return res.clone().json();}).then(function(j){if(j&&j.sessionID)sid=j.sessionID;}).catch(function(){});" +
+    "return r;};" +
+    "window.__tsmShowCursorOn=function(){return on;};" +
+    "window.__tsmSetShowCursor=function(v){on=!!v;try{localStorage.setItem(K,on?'1':'0');}catch(e){}" +
+    "if(!sid)return Promise.resolve(false);" +
+    "return f.call(window,window.__tsUrl('/api/sessions/'+encodeURIComponent(sid)+'/stream'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({showCursor:on})})" +
+    ".then(function(res){return res.ok;}).catch(function(){return false;});};" +
+    "})();</script>";
+}
+
 export function rewriteHtml(html: string, base: string): string {
   const withLinks = html.replace(/(\s(?:href|src)=["'])\/(?!\/)/g, "$1" + base + "/");
-  const shim = shimScript(base);
+  const shim = shimScript(base) + cursorScript();
   const head = /<head[^>]*>/i.exec(withLinks);
   if (head) return withLinks.slice(0, head.index + head[0].length) + shim + withLinks.slice(head.index + head[0].length);
   return shim + withLinks;

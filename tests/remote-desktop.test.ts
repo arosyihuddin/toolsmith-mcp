@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleRemoteDesktopApi } from "../src/modules/dashboard/remote-desktop-api";
-import { resetRemoteDesktopProxyCache, rewriteHtml, rewriteScript, viewBase } from "../src/modules/remote-desktop/proxy";
+import { cursorScript, resetRemoteDesktopProxyCache, rewriteHtml, rewriteScript, viewBase } from "../src/modules/remote-desktop/proxy";
 import { compareVersions, isSupportedVersion, parseStatus, setTailRemoteBinary } from "../src/modules/remote-desktop/tailremote";
 import { authorizeViewRequest, clearViewSessions, VIEW_COOKIE } from "../src/modules/remote-desktop/view-session";
 
@@ -127,6 +127,34 @@ describe("viewer rewriting", () => {
     expect(html).toContain(`src="${BASE}/app.js"`);
     expect(html).toContain('href="//cdn.x/y"');
     expect(html.indexOf("window.__tsBase")).toBeLessThan(html.indexOf("/app.js"));
+  });
+
+  test("injects the computer-cursor option after the shim and before the viewer", () => {
+    const html = rewriteHtml('<html><head><script src="/app.js"></script></head></html>', BASE);
+    const shim = html.indexOf("window.__tsBase"), cursor = html.indexOf("__tsmSetShowCursor");
+    expect(cursor).toBeGreaterThan(shim);
+    expect(cursor).toBeLessThan(html.indexOf("/app.js"));
+  });
+
+  test("the computer-cursor option forces showCursor on the offer and reports the session", async () => {
+    const calls: { url: string; body?: string }[] = [];
+    const win: Record<string, unknown> = {
+      __tsmShowCursor: true,
+      __tsUrl: (u: string) => BASE + u,
+      fetch: async (i: string, o?: { body?: string }) => {
+        calls.push({ url: i, body: o?.body });
+        return new Response(JSON.stringify({ sessionID: "s1", sdp: "x" }), { status: 200 });
+      },
+    };
+    const js = cursorScript().replace(/^<script>|<\/script>$/g, "");
+    new Function("window", "localStorage", "location", js)(win, { getItem: () => null, setItem: () => {} }, { href: "http://h" + BASE + "/" });
+    const fetch = win.fetch as (i: string, o?: object) => Promise<Response>;
+    await fetch("/api/offer", { method: "POST", body: JSON.stringify({ sdp: "o", showCursor: false }) });
+    expect(JSON.parse(calls[0]!.body!).showCursor).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    await (win.__tsmSetShowCursor as (v: boolean) => Promise<boolean>)(false);
+    expect(calls[1]!.url).toBe(BASE + "/api/sessions/s1/stream");
+    expect(JSON.parse(calls[1]!.body!)).toEqual({ showCursor: false });
   });
 
   test("rewrites location.pathname and location.assign in scripts", () => {

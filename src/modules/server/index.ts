@@ -16,6 +16,7 @@ import { getRootCommandConfig } from "../../control-plane/root-commands";
 import { getSchedule } from "./schedule";
 import { dockerDisk, largestFolders, listFilesystems } from "./disk";
 import { firewallStatus, listCertificates } from "./security";
+import { listSystemProcesses, stopSystemProcess } from "./processes";
 
 const noStore = { "cache-control": "no-store" };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: noStore });
@@ -267,6 +268,19 @@ export async function handleServerApi(request: Request, url: URL): Promise<Respo
       return json(await cached(withRules ? "firewall:rules" : "firewall", withRules ? 30_000 : 10_000, () => firewallStatus(withRules)));
     }
     if (request.method === "GET" && route === "security/certificates") return json(await cached("certificates", 60_000, listCertificates));
+    if (request.method === "GET" && route === "processes") return json(await listSystemProcesses());
+    if (request.method === "POST" && route === "processes/stop") {
+      const body = (await request.json().catch(() => null)) as { pid?: unknown; startTicks?: unknown; signal?: unknown; confirm?: unknown } | null;
+      if (typeof body?.pid !== "number" || typeof body.startTicks !== "number") return json({ error: "pid dan startTicks wajib diisi", code: "INVALID_INPUT" }, 400);
+      try {
+        const result = await stopSystemProcess({ pid: body.pid, startTicks: body.startTicks, signal: body.signal === "KILL" ? "KILL" : "TERM", confirm: typeof body.confirm === "string" ? body.confirm : undefined, actor: actorOf(request) });
+        forget("system-processes");
+        return json(result);
+      } catch (error) {
+        if (error instanceof ActionError) return json({ error: error.message, code: error.code }, error.status);
+        throw error;
+      }
+    }
     if (route.startsWith("actions/")) return await handleActions(request, url, route.slice("actions/".length));
     if (route === "log-files") {
       if (request.method === "GET") return json({ files: getCustomLogFiles() });

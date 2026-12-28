@@ -25,7 +25,7 @@ import { pm2Available } from "./pm2";
 import type { ServiceInfo } from "./types";
 import { errorText, run } from "./util";
 
-export type ServerAction = "start" | "stop" | "restart" | "reload" | "compose-restart" | "nginx-test" | "nginx-reload" | "docker-prune";
+export type ServerAction = "start" | "stop" | "restart" | "reload" | "compose-restart" | "nginx-test" | "nginx-reload" | "docker-prune" | "terminate" | "kill";
 
 export interface ActionInfo {
   action: ServerAction;
@@ -100,7 +100,7 @@ export function getActionHistory(): ActionRecord[] {
   return Array.isArray(list) ? list : [];
 }
 
-function record(entry: Omit<ActionRecord, "id" | "at">): ActionRecord {
+export function recordAction(entry: Omit<ActionRecord, "id" | "at">): ActionRecord {
   const full = { id: randomUUID(), at: new Date().toISOString(), ...entry, message: entry.message.slice(0, 600) };
   writePref(HISTORY_KEY, [full, ...getActionHistory()].slice(0, HISTORY_LIMIT));
   return full;
@@ -162,6 +162,7 @@ export function isCritical(service: ServiceInfo, settings: ActionSettings): bool
 const LABEL: Record<ServerAction, string> = {
   start: "Start", stop: "Stop", restart: "Restart", reload: "Reload",
   "compose-restart": "Restart project Compose", "nginx-test": "Tes config", "nginx-reload": "Reload nginx", "docker-prune": "Bersihkan",
+  terminate: "Hentikan proses", kill: "Paksa berhenti",
 };
 
 function isRoot() { return typeof process.getuid === "function" && process.getuid() === 0; }
@@ -312,12 +313,12 @@ export async function runServiceAction(service: ServiceInfo, input: RunInput): P
   const started = Date.now();
   try {
     const result = await perform(service, input.action);
-    const entry = record({ actor: input.actor, serviceId: service.id, serviceName: service.name, action: input.action, ok: true, message: result.message, durationMs: Date.now() - started });
+    const entry = recordAction({ actor: input.actor, serviceId: service.id, serviceName: service.name, action: input.action, ok: true, message: result.message, durationMs: Date.now() - started });
     return { record: entry, ...(result.output ? { output: result.output } : {}) };
   } catch (error) {
     if (error instanceof ActionError) throw error;
     const output = (error as { output?: string }).output;
-    const entry = record({ actor: input.actor, serviceId: service.id, serviceName: service.name, action: input.action, ok: false, message: errorText(error), durationMs: Date.now() - started });
+    const entry = recordAction({ actor: input.actor, serviceId: service.id, serviceName: service.name, action: input.action, ok: false, message: errorText(error), durationMs: Date.now() - started });
     return { record: entry, ...(output ? { output } : {}) };
   } finally {
     inFlight.delete(service.id);
@@ -362,9 +363,9 @@ export async function runDockerPrune(actor: string): Promise<{ record: ActionRec
     const cacheResult = (await cache.json()) as { SpaceReclaimed?: number };
     const reclaimed = (imageResult.SpaceReclaimed ?? 0) + (cacheResult.SpaceReclaimed ?? 0);
     const message = `${imageResult.ImagesDeleted?.length ?? 0} image dihapus, ${(reclaimed / 1048576).toFixed(1)} MB dibebaskan`;
-    return { record: record({ actor, serviceId: key, serviceName: "Docker", action: "docker-prune", ok: true, message, durationMs: Date.now() - started }) };
+    return { record: recordAction({ actor, serviceId: key, serviceName: "Docker", action: "docker-prune", ok: true, message, durationMs: Date.now() - started }) };
   } catch (error) {
-    return { record: record({ actor, serviceId: key, serviceName: "Docker", action: "docker-prune", ok: false, message: errorText(error), durationMs: Date.now() - started }) };
+    return { record: recordAction({ actor, serviceId: key, serviceName: "Docker", action: "docker-prune", ok: false, message: errorText(error), durationMs: Date.now() - started }) };
   } finally {
     inFlight.delete(key);
   }

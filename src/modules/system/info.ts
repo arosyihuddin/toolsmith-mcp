@@ -160,8 +160,32 @@ async function getRuntimeInfo() {
   return Object.fromEntries(entries);
 }
 
+/** Private (RFC 1918, CGNAT, unique-local IPv6) versus reachable from outside. */
+function addressScope(address: string, family: string, internal: boolean): "loopback" | "link-local" | "private" | "public" {
+  if (internal) return "loopback";
+  if (family === "IPv6") {
+    const lower = address.toLowerCase();
+    if (lower.startsWith("fe80:")) return "link-local";
+    return /^f[cd]/.test(lower) ? "private" : "public";
+  }
+  const [a, b] = address.split(".").map(Number) as [number, number];
+  if (a === 169 && b === 254) return "link-local";
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return "private";
+  return "public";
+}
+
 function getNetworkInfo() {
-  return { interfaces: Object.entries(os.networkInterfaces()).map(([name, addresses]) => ({ name, up: Boolean(addresses?.length), address_count: addresses?.length ?? 0, families: [...new Set((addresses ?? []).map((address) => address.family))] })) };
+  const all = Object.entries(os.networkInterfaces());
+  return {
+    interfaces: all.map(([name, addresses]) => ({ name, up: Boolean(addresses?.length), address_count: addresses?.length ?? 0, families: [...new Set((addresses ?? []).map((address) => address.family))] })),
+    // The machine's IP addresses, IPv4 first; loopback, link-local and container bridges are left out.
+    addresses: all
+      .flatMap(([name, addresses]) => (addresses ?? []).map((item) => ({ address: item.address, family: item.family, cidr: item.cidr ?? undefined, interface: name, scope: addressScope(item.address, item.family, item.internal) })))
+      .filter((item) => item.scope !== "loopback" && item.scope !== "link-local")
+      // Docker and libvirt bridges only route to local containers and VMs.
+      .filter((item) => !/^(docker\d*|br-[0-9a-f]+|veth.*|virbr\d+|cni\d*|flannel.*)$/.test(item.interface))
+      .sort((a, b) => (a.family === b.family ? 0 : a.family === "IPv4" ? -1 : 1)),
+  };
 }
 
 export async function getSystemInfo() {

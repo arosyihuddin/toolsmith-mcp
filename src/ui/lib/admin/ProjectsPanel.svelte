@@ -16,6 +16,10 @@
   let detail = $state<AdminProjectDetail | null>(null);
   let draft = $state("");
   let saving = $state(false);
+  // Finished todos pile up; show what is still open unless asked otherwise.
+  let todoFilter = $state<"open" | "completed" | "all">("open");
+  const todoCounts = $derived({ open: detail?.todos.filter((t) => t.status !== "completed").length ?? 0, completed: detail?.todos.filter((t) => t.status === "completed").length ?? 0, all: detail?.todos.length ?? 0 });
+  const shownTodos = $derived((detail?.todos ?? []).filter((t) => todoFilter === "all" || (todoFilter === "completed" ? t.status === "completed" : t.status !== "completed")));
   let now = $state(Date.now());
   let skills = $state<AdminProjectSkill[]>([]);
 
@@ -357,9 +361,17 @@
 
       {#if detail.todos.length}
         <section class="overflow-hidden rounded-xl border border-line bg-surface-raised">
-          <header class="border-b border-line px-4 py-3"><h2 class="text-sm font-medium">Todo proyek</h2></header>
+          <header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+            <h2 class="text-sm font-medium">Todo proyek</h2>
+            <div class="flex gap-1 rounded-lg bg-surface p-0.5" role="group" aria-label="Filter status todo">
+              {#each [{ value: "open", label: "Belum selesai" }, { value: "completed", label: "Selesai" }, { value: "all", label: "Semua" }] as option (option.value)}
+                <button type="button" aria-pressed={todoFilter === option.value} class={["rounded-md px-2.5 py-1 text-xs", todoFilter === option.value ? "bg-surface-raised font-medium text-fg shadow-sm" : "text-fg-subtle hover:text-fg"]} onclick={() => (todoFilter = option.value as typeof todoFilter)}>{option.label} ({todoCounts[option.value as keyof typeof todoCounts]})</button>
+              {/each}
+            </div>
+          </header>
+          {#if !shownTodos.length}<p class="px-4 py-5 text-center text-sm text-fg-subtle">{todoFilter === "open" ? "Semua todo sudah selesai." : "Belum ada todo yang selesai."}</p>{/if}
           <ul class="divide-y divide-line">
-            {#each detail.todos as todo (todo.id)}
+            {#each shownTodos as todo (todo.id)}
               <li class="flex items-center gap-2.5 px-4 py-2.5 text-sm">
                 <span class={["h-2 w-2 shrink-0 rounded-full", statusDot[todo.status]]}></span>
                 <span class={todo.status === "completed" ? "text-fg-faint line-through" : ""}>{todo.title}</span>

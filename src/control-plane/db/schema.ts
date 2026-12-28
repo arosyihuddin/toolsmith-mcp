@@ -339,6 +339,9 @@ export const brainMemory = sqliteTable("brain_memory", {
   revision: text("revision").notNull(),
   author: text("author").notNull(),
   updated: text("updated").notNull(),
+  /** Parsed from the header in content (brain/memory-format.ts). */
+  title: text("title").notNull().default(""),
+  status: text("status").notNull().default("active"),
 }, t => [primaryKey({ columns: [t.project, t.id] })]);
 
 /** History of MCP client connections (one row per session). */

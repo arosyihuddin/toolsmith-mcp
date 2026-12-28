@@ -1,3 +1,4 @@
+import { parseMemory as parsed } from "./memory-format";
 import { emitBrainChange } from "./events";
 import { z } from "zod";
 import { sqlite } from "../../control-plane/db";
@@ -160,8 +161,8 @@ function projectValue(project: string, event: Change, current?: Change) {
     );
   } else if (value && (value.kind === "decision" || value.kind === "knowledge")) {
     sqlite.run(
-      "INSERT OR REPLACE INTO brain_memory(project,id,kind,content,revision,author,updated) VALUES(?,?,?,?,?,?,?)",
-      [project, id, kind, value.text, current!.revision, author, at],
+      "INSERT OR REPLACE INTO brain_memory(project,id,kind,content,revision,author,updated,title,status) VALUES(?,?,?,?,?,?,?,?,?)",
+      [project, id, kind, value.text, current!.revision, author, at, parsed(value.text).title, parsed(value.text).status],
     );
   } else {
     sqlite.run("DELETE FROM brain_memory WHERE project=? AND id=? AND kind=?", [project, id, kind]);

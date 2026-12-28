@@ -1,4 +1,6 @@
 import { ambiguousFiles } from "../projects/paths";
+import { searchProject, similarEntries, type SearchHit } from "../projects/search";
+import { composeMemory, deriveTitle, MEMORY_STATUSES, parseMemory, TITLE_MAX, type MemoryStatus } from "./memory-format";
 import { sqlite } from "../../control-plane/db";
 import { allowed, categories, check, commit, conflicts, itemKey, linkFor, unsafe, type Kind } from "./journal";
 import { redactSecrets } from "./shared";
@@ -16,36 +18,101 @@ type Entry = {
   revision: string;
   author: string;
   updated: string;
+  title: string;
+  status: MemoryStatus;
 };
+const COLUMNS = "id,kind,title,status,content,revision,author,updated";
+/** Active entries first, then the newest. */
+const byStatus = (a: Entry, b: Entry) => Number(b.status === "active") - Number(a.status === "active");
 
-export function search(project: string, query = "", kind?: Kind, limit = 20) {
-  return sqlite
-    .query<Entry, (string | number | null)[]>(
-      `SELECT id,kind,content,revision,author,updated FROM brain_memory
-    WHERE project=? AND (? IS NULL OR kind=?) AND instr(lower(content),lower(?))>0 ORDER BY updated DESC LIMIT ?`,
-    )
-    .all(project, kind ?? null, kind ?? null, query, limit);
+export function search(project: string, query = "", kind?: Kind, limit = 20): (Entry & { snippet?: string; score?: number })[] {
+  if (!query.trim()) {
+    return sqlite
+      .query<Entry, (string | number | null)[]>(
+        `SELECT ${COLUMNS} FROM brain_memory
+      WHERE project=? AND (? IS NULL OR kind=?) ORDER BY status='active' DESC, updated DESC LIMIT ?`,
+      )
+      .all(project, kind ?? null, kind ?? null, limit);
+  }
+  // Ranked full-text search (all words, prefix match); see projects/search.ts.
+  const hits = searchProject(project, query, kind ? [kind as "decision" | "knowledge"] : ["decision", "knowledge"], limit);
+  if (!hits.length) return [];
+  const rows = sqlite
+    .query<Entry, string[]>(`SELECT ${COLUMNS} FROM brain_memory WHERE project=? AND id IN (${hits.map(() => "?").join(",")})`)
+    .all(project, ...hits.map((hit) => hit.id));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return hits
+    .flatMap((hit) => {
+      const row = byId.get(hit.id);
+      return row ? [{ ...row, snippet: hit.snippet, score: hit.score }] : [];
+    })
+    .sort(byStatus);
 }
 
 export const memoryInput = z.object({
   kind: z.enum(["knowledge", "decision"]),
   id: z.uuid().optional(),
   revision: z.uuid().optional(),
-  text: z.string().trim().min(1).max(8000).nullable(),
+  /** One line. Defaults to the text's first line when the entry is new. */
+  title: z.string().trim().min(1).max(TITLE_MAX).regex(/^[^\n]+$/, "Judul satu baris").optional(),
+  /** Body. null deletes the entry; omitted on an edit keeps the current body. */
+  text: z.string().trim().min(1).max(7600).nullable().optional(),
+  status: z.enum(MEMORY_STATUSES as [MemoryStatus, ...MemoryStatus[]]).optional(),
+  /** The entry that replaces this one, with status superseded. */
+  supersededBy: z.uuid().optional(),
 });
 
 export function writeMemory(project: string, input: z.infer<typeof memoryInput>, author: string) {
   return sqlite.transaction(() => {
     const id = input.id ?? crypto.randomUUID();
+    let current: ReturnType<typeof parseMemory> | null = null;
     if (input.id) {
       const row = sqlite
         .query<Entry, string[]>("SELECT * FROM brain_memory WHERE project=? AND id=? AND kind=?")
         .get(project, id, input.kind);
       check(row && row.revision === input.revision, "Versi memori tidak sesuai");
+      current = parseMemory(row.content);
     } else check(input.text, "Teks wajib diisi", 400);
-    const value = input.text ? { kind: input.kind, text: redactSecrets(input.text) } : null;
-    const revision = commit(project, input.kind, id, value, author);
-    return { id, revision };
+    if (input.text === null) {
+      return { id, revision: commit(project, input.kind, id, null, author), deleted: true };
+    }
+    if (input.supersededBy) {
+      check(input.supersededBy !== id, "Entri tidak bisa menggantikan dirinya sendiri", 400);
+      check(
+        sqlite.query("SELECT 1 FROM brain_memory WHERE project=? AND id=?").get(project, input.supersededBy),
+        "Entri pengganti tidak ditemukan",
+        404,
+      );
+    }
+    // Text written with its own "# Title" header is taken apart, so the header is never doubled.
+    const given = input.text ? parseMemory(redactSecrets(input.text)) : null;
+    const status: MemoryStatus =
+      input.status ?? (input.supersededBy ? "superseded" : given?.hasStatus ? given.status : current?.status ?? "active");
+    const parts = {
+      title: input.title ? redactSecrets(input.title) : given?.hasTitle ? given.title : current?.title ?? deriveTitle(given!.body),
+      status,
+      supersededBy:
+        status === "superseded" ? input.supersededBy ?? (given?.hasStatus ? given.supersededBy : current?.supersededBy) : undefined,
+      body: given?.body ?? current!.body,
+    };
+    check(parts.body, "Teks wajib diisi", 400);
+    const text = composeMemory(parts);
+    check(text.length <= 8000, "Memori terlalu panjang (maks. 8000 karakter)", 400);
+    // Entries that already cover the same ground, so the agent can edit one instead of adding a near-duplicate.
+    const similar: SearchHit[] = input.id ? [] : similarEntries(project, parts.title + " " + parts.body, [input.kind], 3);
+    const revision = commit(project, input.kind, id, { kind: input.kind, text }, author);
+    return {
+      id,
+      revision,
+      title: parts.title,
+      status: parts.status,
+      ...(similar.length
+        ? {
+            similar: similar.map((hit) => ({ id: hit.id, title: hit.title, snippet: hit.snippet })),
+            hint: "Entri mirip sudah ada. Kalau isinya sama, edit entri itu (id + revision) atau tandai yang lama status superseded, supersededBy id baru.",
+          }
+        : {}),
+    };
   })();
 }
 
@@ -164,6 +231,21 @@ export function status(project: string) {
   };
 }
 
+const INDEX_LIMIT = 300;
+export function memoryIndex(project: string) {
+  const rows = sqlite
+    .query<{ id: string; kind: string; title: string; updated: string }, [string, number]>(
+      "SELECT id,kind,title,updated FROM brain_memory WHERE project=? AND status='active' ORDER BY kind, updated DESC LIMIT ?",
+    )
+    .all(project, INDEX_LIMIT + 1);
+  const inactive = (sqlite.query<{ n: number }, [string]>("SELECT count(*) n FROM brain_memory WHERE project=? AND status<>'active'").get(project)?.n) ?? 0;
+  return {
+    entries: rows.slice(0, INDEX_LIMIT).map((row) => ({ id: row.id, kind: row.kind, title: row.title, updated: row.updated.slice(0, 10) })),
+    ...(rows.length > INDEX_LIMIT ? { truncated: true } : {}),
+    ...(inactive ? { inactive, hint: "Entri usang/digantikan tidak didaftar; cari dengan project_memory atau project_search." } : {}),
+  };
+}
+
 export function context(project: string) {
   const { mode, pending, conflicts: count, ...info } = status(project);
   const link = linkFor(project);
@@ -180,7 +262,12 @@ export function context(project: string) {
     pending,
     conflicts: count,
     ...("synced" in info ? { synced: info.synced, state: info.state } : {}),
-    decisions: search(project, "", "decision", 5).map((d) => ({ ...d, content: d.content.slice(0, 600) })),
-    knowledge: search(project, "", "knowledge", 5).map((d) => ({ ...d, content: d.content.slice(0, 300) })),
+    // Every active entry by title, so an agent sees what is known before searching or adding.
+    memoryIndex: memoryIndex(project),
+    // The newest decisions in full: the ones most likely to matter for the next change.
+    decisions: sqlite
+      .query<Entry, [string]>(`SELECT ${COLUMNS} FROM brain_memory WHERE project=? AND kind='decision' AND status='active' ORDER BY updated DESC LIMIT 5`)
+      .all(project)
+      .map((d) => ({ id: d.id, title: d.title, content: parseMemory(d.content).body.slice(0, 1500), revision: d.revision, author: d.author, updated: d.updated })),
   };
 }

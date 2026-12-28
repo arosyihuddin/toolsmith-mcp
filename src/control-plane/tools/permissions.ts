@@ -24,6 +24,7 @@ export const defaultToolPermissions: Readonly<Record<string, PermissionMode>> = 
   context_notes: "always_allow",
   project_context: "always_allow",
   project_memory: "always_allow",
+  project_search: "always_allow",
   project_summary: "always_allow",
   project_handoff: "always_allow",
   project_todo: "always_allow",

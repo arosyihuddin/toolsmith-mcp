@@ -77,10 +77,12 @@ describe("shared project context across agents", () => {
     const todo = await call(claude, "project_todo", { action: "add", title: "Tambah test login" });
     expect(todo.items).toHaveLength(1);
     await call(claude, "write", { path: join(repo, "src", "login.ts"), content: "export {};\n" });
-    await call(claude, "project_handoff", {
+    const handoff = await call(claude, "project_handoff", {
       summary: "Login setengah jadi. token=abcdef1234567890",
-      done: ["Buat src/login.ts"], next: ["Validasi password"], files: ["src/login.ts"],
+      done: ["Buat src/login.ts"], next: ["Validasi password", "tambah  TEST login"], files: ["src/login.ts"],
     });
+    // Next steps become todos, except one that matches an open todo.
+    expect(handoff.todosAdded.map((t: { title: string }) => t.title)).toEqual(["Validasi password"]);
     await claude.close();
 
     const codex = await client("codex-mcp-client");
@@ -89,10 +91,11 @@ describe("shared project context across agents", () => {
     expect(ctx.summary.text).toBe("Proyek demo. Stack: Bun.");
     expect(ctx.summary.updatedBy).toBe("claude-code");
     expect(ctx.handoffs[0].agent).toBe("claude-code");
-    expect(ctx.handoffs[0].next).toEqual(["Validasi password"]);
+    expect(ctx.handoffs[0].next).toEqual(["Validasi password", "tambah  TEST login"]);
+    expect(ctx.earlierHandoffs).toEqual([]);
     expect(ctx.handoffs[0].summary).toContain("token=••••");
     expect(ctx.handoffs[0].summary).not.toContain("abcdef1234567890");
-    expect(ctx.openTodos.map((t: { title: string }) => t.title)).toEqual(["Tambah test login"]);
+    expect(ctx.openTodos.map((t: { title: string }) => t.title)).toEqual(["Tambah test login", "Validasi password"]);
     expect(ctx.recentActivity.some((a: { agent: string; action: string; detail: string }) =>
       a.agent === "claude-code" && a.action === "write" && a.detail === "src/login.ts")).toBe(true);
 
@@ -101,9 +104,91 @@ describe("shared project context across agents", () => {
     await codex.close();
   }, 30_000);
 
+  test("full-text search: memory, handoffs, todos and summary, ranked with snippets", async () => {
+    const agent = await client("claude-code");
+    await call(agent, "project_memory", { kind: "decision", text: "Sinkronisasi Brain event-driven\n\nPolling dihapus karena boros baterai di mobile." });
+    await call(agent, "project_memory", { kind: "knowledge", text: "Port runtime 48765, dijalankan systemd user service." });
+    const note = await call(agent, "project_todo", { action: "add", title: "Ganti polling halaman Ports dengan SSE" });
+    expect(note.items.length).toBeGreaterThan(0);
+
+    // Prefix match, every word required, punctuation in the query is harmless.
+    const hits = (await call(agent, "project_search", { query: "poll: \"brain" })).items as { kind: string; title: string; snippet: string }[];
+    expect(hits.map((hit) => hit.kind)).toEqual(["decision"]);
+    expect(hits[0]!.title).toBe("Sinkronisasi Brain event-driven");
+    expect(hits[0]!.snippet).toContain("«Polling»");
+
+    const kinds = (await call(agent, "project_search", { query: "polling" })).items.map((hit: { kind: string }) => hit.kind).sort();
+    expect(kinds).toEqual(["decision", "todo"]);
+    expect((await call(agent, "project_search", { query: "login", kinds: ["handoff"] })).items).toHaveLength(1);
+    expect((await call(agent, "project_search", { query: "stack bun", kinds: ["summary"] })).items).toHaveLength(1);
+
+    // project_memory search is ranked too and keeps the revision for edits.
+    const memory = (await call(agent, "project_memory", { query: "systemd port" })).items;
+    expect(memory).toHaveLength(1);
+    expect(memory[0].revision).toBeTruthy();
+    const edited = await call(agent, "project_memory", { kind: "knowledge", id: memory[0].id, revision: memory[0].revision, title: "Port runtime", text: "Port runtime 48765 via launchd." });
+    expect(edited.id).toBe(memory[0].id);
+    expect((await call(agent, "project_search", { query: "systemd" })).items).toHaveLength(0);
+    expect((await call(agent, "project_search", { query: "launchd" })).items).toHaveLength(1);
+    await agent.close();
+  }, 30_000);
+
+  test("memory entries: title, status, similar-entry warning and the index in project_context", async () => {
+    const agent = await client("claude-code");
+    const first = await call(agent, "project_memory", { kind: "decision", title: "Database pakai SQLite", text: "Satu file SQLite di data dir, tanpa server terpisah." });
+    expect(first.title).toBe("Database pakai SQLite");
+    expect(first.status).toBe("active");
+    expect(first.similar).toBeUndefined();
+
+    // A near-duplicate is saved, but points at the existing entry.
+    const second = await call(agent, "project_memory", { kind: "decision", text: "SQLite dipakai sebagai database utama runtime." });
+    expect(second.title).toBe("SQLite dipakai sebagai database utama runtime.");
+    expect(second.similar.map((hit: { id: string }) => hit.id)).toContain(first.id);
+
+    // Mark the first one superseded by the second; text and title stay.
+    const [entry] = (await call(agent, "project_memory", { query: "file sqlite data dir" })).items;
+    expect(entry.id).toBe(first.id);
+    const superseded = await call(agent, "project_memory", { kind: "decision", id: first.id, revision: entry.revision, supersededBy: second.id });
+    expect(superseded.status).toBe("superseded");
+    expect(superseded.title).toBe("Database pakai SQLite");
+
+    const after = (await call(agent, "project_memory", { query: "sqlite" })).items as { id: string; status: string; content: string }[];
+    expect(after.map((item) => item.status)).toEqual(["active", "superseded"]);
+    // The header travels in the text, so Brain peers on older versions accept the event.
+    expect(after[1]!.content).toBe(`# Database pakai SQLite\nStatus: superseded by ${second.id}\n\nSatu file SQLite di data dir, tanpa server terpisah.`);
+
+    // Text written with its own header is not doubled.
+    const own = await call(agent, "project_memory", { kind: "knowledge", text: "# Cara build\nStatus: stale\n\nbun run build" });
+    expect(own.title).toBe("Cara build");
+    expect(own.status).toBe("stale");
+
+    const ctx = await call(agent, "project_context", {});
+    const titles = ctx.brain.memoryIndex.entries.map((e: { title: string }) => e.title);
+    expect(titles).toContain("SQLite dipakai sebagai database utama runtime.");
+    expect(titles).not.toContain("Database pakai SQLite");
+    expect(titles).not.toContain("Cara build");
+    expect(ctx.brain.memoryIndex.inactive).toBe(2);
+    expect(ctx.brain.decisions[0].title).toBe("SQLite dipakai sebagai database utama runtime.");
+    await expect(call(agent, "project_memory", { kind: "decision", id: second.id, revision: second.revision, supersededBy: second.id })).rejects.toThrow("dirinya sendiri");
+    await agent.close();
+  }, 30_000);
+
+  test("project_context: latest handoff in full, earlier ones as one line", async () => {
+    const agent = await client("claude-code");
+    await call(agent, "project_handoff", { summary: "Pekerjaan lama selesai.\nDetail panjang yang tidak perlu dibaca ulang.", done: ["a"], addTodos: false });
+    await call(agent, "project_handoff", { summary: "Pekerjaan terbaru.", next: ["Langkah lanjutan"], addTodos: false });
+    const ctx = await call(agent, "project_context", {});
+    expect(ctx.handoffs.map((n: { summary: string }) => n.summary)).toEqual(["Pekerjaan terbaru."]);
+    expect(ctx.handoffs[0].next).toEqual(["Langkah lanjutan"]);
+    expect(ctx.earlierHandoffs[0].summary).toBe("Pekerjaan lama selesai.");
+    expect(ctx.earlierHandoffs[0].done).toBeUndefined();
+    expect(ctx.openTodos.some((t: { title: string }) => t.title === "Langkah lanjutan")).toBe(false);
+    await agent.close();
+  }, 30_000);
+
   test("project tools are allowed by default", async () => {
     const tools = await (await api("/api/tools")).json() as { tools: { name: string; permission: string }[] };
-    for (const name of ["project_context", "project_summary", "project_handoff", "project_todo", "project_memory"]) {
+    for (const name of ["project_context", "project_summary", "project_handoff", "project_todo", "project_memory", "project_search"]) {
       expect(tools.tools.find((t) => t.name === name)?.permission).toBe("always_allow");
     }
   });

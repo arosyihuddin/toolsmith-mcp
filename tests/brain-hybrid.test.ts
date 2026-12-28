@@ -361,3 +361,9 @@ test("replicas sync on change, not on a timer", async () => {
     await laptop.stop();
   }
 }, 30000);
+
+test("hub endpoints: https anywhere, plain http only on private networks", async () => {
+  const { privateHost } = await import("../src/modules/brain/replica");
+  for (const host of ["127.0.0.1", "localhost", "[::1]", "100.100.199.119", "10.0.0.5", "172.20.1.1", "192.168.1.12", "[fd7a:115c:a1e0::a830:c778]"]) expect(privateHost(host)).toBe(true);
+  for (const host of ["8.8.8.8", "100.128.0.1", "172.32.0.1", "example.com", "203.0.113.7", "[2001:db8::1]"]) expect(privateHost(host)).toBe(false);
+});

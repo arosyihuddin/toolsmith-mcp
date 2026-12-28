@@ -10,11 +10,31 @@ import { emitDashboardEvent } from "../dashboard/events";
 export const pairing = z.object({ endpoint: z.url(), brain: z.uuid(), invitation: secret, categories: selection });
 type Pairing = z.infer<typeof pairing>;
 
+/**
+ * Plain HTTP is accepted only where the network already protects the traffic or
+ * never leaves the machine: loopback, Tailscale (WireGuard-encrypted) and
+ * private LAN or ULA ranges. Anything else must use HTTPS.
+ */
+export function privateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host === "::1") return true;
+  if (/^f[cd][0-9a-f]{2}:/.test(host)) return true; // IPv6 unique local, Tailscale's fd7a:115c:a1e0::/48 included
+  const parts = host.split(".");
+  if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return false;
+  const [a, b] = parts.map(Number) as [number, number];
+  return (
+    a === 127 ||
+    a === 10 ||
+    (a === 100 && b >= 64 && b <= 127) || // Tailscale CGNAT 100.64.0.0/10
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
 async function post(endpoint: string, action: string, key: string, body: object) {
   const url = new URL(endpoint);
-  const loopback = ["127.0.0.1", "[::1]"].includes(url.hostname);
   check(
-    (url.protocol === "https:" || (loopback && url.protocol === "http:")) &&
+    (url.protocol === "https:" || (url.protocol === "http:" && privateHost(url.hostname))) &&
       !url.username &&
       !url.password &&
       !url.search &&
@@ -117,8 +137,19 @@ function apply(link: Link, sent: ReturnType<typeof journalPage>, result: z.infer
   ]);
 }
 
-export async function sync(project: string) {
+/** Syncs in progress, so a second caller (the console's retry) waits for the result instead of reading a stale state. */
+const inProgress = new Map<string, Promise<unknown>>();
+
+export async function sync(project: string): Promise<ReturnType<typeof status>> {
+  const running = inProgress.get(project);
+  if (running) { await running.catch(() => {}); return status(project); }
   if (busy.has(project)) return status(project);
+  const run = syncOnce(project);
+  inProgress.set(project, run);
+  try { return await run; } finally { inProgress.delete(project); }
+}
+
+async function syncOnce(project: string) {
   const link = linkFor(project);
   check(link?.mode === "replica" && link.endpoint && link.credential, "Replika tidak aktif");
   const stateBefore = link.state;

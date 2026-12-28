@@ -89,6 +89,7 @@ function registerOneTool(server: McpServer, serverId: string, toolName: string):
         return errorResult(errorMessage(error));
       }
     },
+    { schemaFingerprint: JSON.stringify(cached.inputSchema ?? null) },
   );
   names.add(exposed);
 }

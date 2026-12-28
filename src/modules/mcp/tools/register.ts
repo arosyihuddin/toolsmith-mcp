@@ -1,4 +1,5 @@
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
 import { recordToolActivity } from "../../projects/store";
 import { agentName } from "../../projects/agent";
 import { config } from "../../../lib/config";
@@ -20,6 +21,41 @@ interface ServerRegistrationState {
 }
 
 const serverStates = new WeakMap<McpServer, ServerRegistrationState>();
+
+/**
+ * Every MCP HTTP session builds its own McpServer, and the tool modules declare
+ * their zod schemas inline, so without sharing each session kept its own copy of
+ * every schema (about 1-2 MB per session). Tool schemas are fixed per name, so
+ * the first copy is kept as a ready z.object and reused by every later session.
+ * Upstream tools pass a fingerprint so a changed upstream schema replaces the copy.
+ */
+interface SharedToolSchemas {
+  fingerprint: string | undefined;
+  inputSchema: unknown;
+  outputSchema: unknown;
+}
+
+const sharedSchemas = new Map<string, SharedToolSchemas>();
+
+function toObjectSchema(schema: unknown): unknown {
+  if (schema === undefined || schema === null || typeof schema !== "object") return schema;
+  // Already a schema (zod v3 `_def` or v4 `_zod`): keep it as is.
+  if ("_zod" in schema || "_def" in schema) return schema;
+  return z.object(schema as Record<string, z.ZodType>);
+}
+
+function shareToolSchemas(name: string, inputSchema: unknown, outputSchema: unknown, fingerprint?: string): SharedToolSchemas {
+  const existing = sharedSchemas.get(name);
+  if (existing && existing.fingerprint === fingerprint) return existing;
+  const shared: SharedToolSchemas = { fingerprint, inputSchema: toObjectSchema(inputSchema), outputSchema: toObjectSchema(outputSchema) };
+  sharedSchemas.set(name, shared);
+  return shared;
+}
+
+export interface RegisterExposedToolOptions {
+  /** Changes whenever the tool's schema changes (upstream tools); omit for built-in tools. */
+  schemaFingerprint?: string;
+}
 
 function ensureServerSubscription(server: McpServer): ServerRegistrationState {
   const existing = serverStates.get(server);
@@ -67,10 +103,23 @@ export function registerExposedTool<OutputArgs extends ZodRawShapeCompat | AnySc
   name: string,
   definition: ToolDefinition<OutputArgs, InputArgs>,
   handler: ToolCallback<InputArgs>,
+  options: RegisterExposedToolOptions = {},
 ): RegisteredTool {
   const serverState = ensureServerSubscription(server);
+  const firstRegistration = !sharedSchemas.has(name) || sharedSchemas.get(name)?.fingerprint !== options.schemaFingerprint;
+  const schemas = shareToolSchemas(name, definition.inputSchema, definition.outputSchema, options.schemaFingerprint);
   ensureToolConfig(name);
-  registerToolInputSchema(name, definition.inputSchema);
+  // The console's form builder reads the raw shape, so register it as declared.
+  if (firstRegistration) registerToolInputSchema(name, definition.inputSchema);
+  // Build the per-session definition now and let the handler close over only the
+  // annotations: a closure over `definition` would keep this session's inline
+  // schemas alive and undo the sharing above.
+  const annotations = definition.annotations;
+  const sharedDefinition = {
+    ...definition,
+    inputSchema: schemas.inputSchema as InputArgs,
+    outputSchema: schemas.outputSchema as OutputArgs,
+  };
   type GenericExtra = Parameters<ToolCallback<ZodRawShapeCompat>>[1];
   type GenericHandler = (...args: unknown[]) => ReturnType<ToolCallback<ZodRawShapeCompat>>;
   const genericHandler = handler as unknown as GenericHandler;
@@ -97,7 +146,6 @@ export function registerExposedTool<OutputArgs extends ZodRawShapeCompat | AnySc
         error: null,
       });
       logId = log.id;
-      const annotations = definition.annotations;
       const risk = annotations?.readOnlyHint ? "low" : (annotations?.openWorldHint || ["bash", "sudo_exec"].includes(name)) ? "high" : "medium";
       const toolPermission = getToolPermission(name, risk);
       const policy = toolPermission.permission;
@@ -152,7 +200,7 @@ export function registerExposedTool<OutputArgs extends ZodRawShapeCompat | AnySc
             args,
             agent: agentName(server),
             sessionId: extra.sessionId,
-            readOnly: Boolean(definition.annotations?.readOnlyHint),
+            readOnly: Boolean(annotations?.readOnlyHint),
             defaultCwd: config.defaultCwd,
           });
         } catch {
@@ -173,7 +221,7 @@ export function registerExposedTool<OutputArgs extends ZodRawShapeCompat | AnySc
       serverState.activeToolCalls = Math.max(0, serverState.activeToolCalls - 1);
     }
   };
-  const tool = server.registerTool(name, definition, wrappedHandler as unknown as ToolCallback<InputArgs>);
+  const tool = server.registerTool(name, sharedDefinition, wrappedHandler as unknown as ToolCallback<InputArgs>);
   serverState.handles.set(name, tool);
   if (!isToolExposed(name)) tool.update({ name: null, enabled: false });
   return tool;

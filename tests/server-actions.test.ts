@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { availableActions, blockedReason, getActionHistory, getActionSettings, isCritical, runServiceAction, saveActionSettings } from "../src/modules/server/actions";
+import { availableActions, blockedReason, builtInProtections, getActionHistory, getActionSettings, isCritical, runServiceAction, saveActionSettings } from "../src/modules/server/actions";
 import type { ServiceInfo } from "../src/modules/server/types";
 
 const svc = (patch: Partial<ServiceInfo>): ServiceInfo => ({ id: "docker:0123456789ab", source: "docker", name: "web", status: "running", state: "Up", ports: [], hasLogs: true, ...patch });
@@ -34,6 +34,19 @@ describe("protections", () => {
       const service = svc({ id: `systemd:system:${unit}`, source: "systemd", name: unit.replace(/\.service$/, "") });
       expect(blockedReason(service)).toBeTruthy();
       expect(availableActions(service)).toEqual([]);
+    }
+  });
+
+  test("the built-in lists shown in settings match the rules that apply", () => {
+    const sample = (name: string) => name.replace("<uid>", "1000").replace("*", "journald");
+    const { protected: shielded, blocked } = builtInProtections();
+    for (const { name, match } of shielded) {
+      const unit = match === "contains" ? `${name}ql-16.service` : `${name}.service`;
+      expect(isCritical(svc({ id: `systemd:system:${unit}`, source: "systemd", name: unit.replace(/\.service$/, "") }), getActionSettings())).toBe(true);
+    }
+    for (const { name } of blocked) {
+      const unit = `${sample(name)}${sample(name).endsWith(".service") ? "" : ".service"}`;
+      expect(blockedReason(svc({ id: `systemd:user:${unit}`, source: "systemd", name: sample(name) }))).toBeTruthy();
     }
   });
 

@@ -11,7 +11,7 @@ import { listListeningPorts } from "./ports";
 import { followLogs, getCustomLogFiles, nginxAccessSummary, readLogs, setCustomLogFiles } from "./logs";
 import type { LogLine, ServiceInfo, ServiceSource, SourceStatus } from "./types";
 import { cached, errorText, forget } from "./util";
-import { ActionError, availableActions, blockedReason, dockerPrunePreview, getActionHistory, getActionSettings, runDockerPrune, runServiceAction, saveActionSettings, type ServerAction } from "./actions";
+import { ActionError, availableActions, blockedReason, dockerPrunePreview, builtInProtections, getActionHistory, getActionSettings, runDockerPrune, runServiceAction, saveActionSettings, type ServerAction } from "./actions";
 import { getRootCommandConfig } from "../../control-plane/root-commands";
 import { getSchedule } from "./schedule";
 import { dockerDisk, largestFolders, listFilesystems } from "./disk";
@@ -183,7 +183,7 @@ async function handleActions(request: Request, url: URL, route: string): Promise
     if (route === "settings") {
       if (request.method === "GET") {
         const root = getRootCommandConfig();
-        return json({ ...getActionSettings(), sudoConfigured: root.passwordConfigured });
+        return json({ ...getActionSettings(), sudoConfigured: root.passwordConfigured, builtIn: builtInProtections() });
       }
       if (request.method === "PUT") {
         const body = await request.json().catch(() => null);

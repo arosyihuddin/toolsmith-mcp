@@ -126,6 +126,25 @@ const CRITICAL: RegExp[] = [
   /(postgres|mysql|mariadb|mongo|redis|valkey|elasticsearch|clickhouse|rabbitmq|kafka)/i,
 ];
 
+/**
+ * The built-in lists above in words, for the settings page. `match: "contains"`
+ * means any service whose name contains it (postgresql@16-main, redis-server).
+ */
+export function builtInProtections() {
+  return {
+    protected: [
+      ...["docker", "containerd", "nginx"].map((name) => ({ name, match: "exact" as const })),
+      ...["postgres", "mysql", "mariadb", "mongo", "redis", "valkey", "elasticsearch", "clickhouse", "rabbitmq", "kafka"].map((name) => ({ name, match: "contains" as const })),
+    ],
+    blocked: [
+      ...[selfUnit() ?? "toolsmith", "dbus", "ssh", "sshd", "NetworkManager", "networking", "systemd-networkd", "wpa_supplicant", "gdm", "sddm", "lightdm", "display-manager", "polkit", "accounts-daemon", "user@<uid>"]
+        .filter((name, index, all) => all.indexOf(name) === index)
+        .map((name) => ({ name, match: "exact" as const })),
+      { name: "systemd-*", match: "prefix" as const },
+    ],
+  };
+}
+
 function unitOf(service: ServiceInfo): { scope: "system" | "user"; unit: string } | undefined {
   const match = /^systemd:(system|user):(.+)$/.exec(service.id);
   return match ? { scope: match[1] as "system" | "user", unit: match[2]! } : undefined;

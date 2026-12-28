@@ -17,7 +17,7 @@ export function systemdAvailable(): { available: boolean; error?: string } {
   return { available: true };
 }
 
-function scopeArgs(scope: SystemdScope): string[] {
+export function scopeArgs(scope: SystemdScope): string[] {
   return scope === "user" ? ["--user"] : [];
 }
 
@@ -32,7 +32,7 @@ export function userBusEnv(): Record<string, string | undefined> | undefined {
   return { XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS ?? `unix:path=${runtime}/bus` };
 }
 
-function envFor(scope: SystemdScope) {
+export function envFor(scope: SystemdScope) {
   return scope === "user" ? userBusEnv() : undefined;
 }
 
@@ -54,7 +54,7 @@ export function parseShow(text: string): Record<string, string>[] {
 }
 
 /** `systemctl show`, retried without `--timestamp=unix` on systemd older than 248. */
-async function showUnits(scope: SystemdScope, props: string[], units: string[]): Promise<Record<string, string>[]> {
+export async function showUnits(scope: SystemdScope, props: string[], units: string[]): Promise<Record<string, string>[]> {
   const base = [...scopeArgs(scope), "show", "--no-pager", "-p", props.join(",")];
   const env = envFor(scope);
   let result = await run("systemctl", [...base.slice(0, -2), "--timestamp=unix", ...base.slice(-2), ...units], { timeoutMs: 8_000, env });
@@ -82,7 +82,7 @@ function numberOrUndefined(value: string | undefined): number | undefined {
 }
 
 /** systemd timestamps look like "Mon 2026-12-28 09:03:31 WIB"; keep them only if Date can read the core. */
-function systemdTime(value: string | undefined): string | undefined {
+export function systemdTime(value: string | undefined): string | undefined {
   if (!value) return undefined;
   // `--timestamp=unix` (systemd 248+) gives "@<seconds>", free of time zone guessing.
   const unix = /^@(\d+)$/.exec(value);

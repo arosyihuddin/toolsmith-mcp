@@ -13,6 +13,9 @@ import type { LogLine, ServiceInfo, ServiceSource, SourceStatus } from "./types"
 import { cached, errorText, forget } from "./util";
 import { ActionError, availableActions, blockedReason, dockerPrunePreview, getActionHistory, getActionSettings, runDockerPrune, runServiceAction, saveActionSettings, type ServerAction } from "./actions";
 import { getRootCommandConfig } from "../../control-plane/root-commands";
+import { getSchedule } from "./schedule";
+import { dockerDisk, largestFolders, listFilesystems } from "./disk";
+import { firewallStatus, listCertificates } from "./security";
 
 const noStore = { "cache-control": "no-store" };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: noStore });
@@ -250,6 +253,20 @@ export async function handleServerApi(request: Request, url: URL): Promise<Respo
       if (!id) return json({ error: "Parameter id wajib" }, 400);
       return json(await nginxAccessSummary(id));
     }
+    if (request.method === "GET" && route === "schedule") return json(await cached("schedule", 15_000, getSchedule));
+    if (request.method === "GET" && route === "disk") {
+      const [filesystems, docker] = await Promise.all([cached("disk:fs", 10_000, listFilesystems), cached("disk:docker", 30_000, dockerDisk).catch(() => undefined)]);
+      return json({ filesystems, docker: docker ?? null });
+    }
+    if (request.method === "GET" && route === "disk/folders") {
+      const path = url.searchParams.get("path") || "/";
+      try { return json(await cached("disk:du:" + path, 60_000, () => largestFolders(path))); } catch (error) { return fail(error, 400); }
+    }
+    if (request.method === "GET" && route === "security/firewall") {
+      const withRules = url.searchParams.get("rules") === "1";
+      return json(await cached(withRules ? "firewall:rules" : "firewall", withRules ? 30_000 : 10_000, () => firewallStatus(withRules)));
+    }
+    if (request.method === "GET" && route === "security/certificates") return json(await cached("certificates", 60_000, listCertificates));
     if (route.startsWith("actions/")) return await handleActions(request, url, route.slice("actions/".length));
     if (route === "log-files") {
       if (request.method === "GET") return json({ files: getCustomLogFiles() });

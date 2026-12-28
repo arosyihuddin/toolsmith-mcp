@@ -1,3 +1,4 @@
+import { repairProjectSearch } from "./repair";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { Database } from "bun:sqlite";
@@ -23,6 +24,6 @@ sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
 
 export const db = drizzle({ client: sqlite, schema });
 
-migrate(db, {
-  migrationsFolder: resolve(import.meta.dir, "migrations"),
-});
+const migrationsFolder = resolve(import.meta.dir, "migrations");
+migrate(db, { migrationsFolder });
+if (repairProjectSearch(sqlite, migrationsFolder)) console.warn("[toolsmith] project search schema repaired (migration 0007 draft)");

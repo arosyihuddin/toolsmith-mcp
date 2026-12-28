@@ -404,7 +404,8 @@ export function listActivity(projectId: string, limit = 100): ProjectActivityRow
  * automatic note, so the next agent still sees what happened.
  */
 export function materializeAutoNotes(projectId: string, idleMs = AUTO_NOTE_IDLE_MS) {
-  changed(projectId);
+  // Runs on every read of a project: announce a change only when a note was
+  // actually added, or readers that refresh on project.updated loop forever.
   const rows = db.select().from(projectActivity)
     .where(and(eq(projectActivity.projectId, projectId), isNotNull(projectActivity.sessionId))).all()
     .filter((r) => CHANGE_TOOLS.has(r.action) || COMMAND_TOOLS.has(r.action));
@@ -419,6 +420,7 @@ export function materializeAutoNotes(projectId: string, idleMs = AUTO_NOTE_IDLE_
     .where(and(eq(projectNotes.projectId, projectId), inArray(projectNotes.sessionId, [...bySession.keys()]))).all()
     .map((r) => r.sessionId));
   const cutoff = Date.now() - idleMs;
+  let added = false;
   for (const [sessionId, list] of bySession) {
     if (noted.has(sessionId)) continue;
     const last = list.reduce((max, r) => (r.createdAt > max ? r.createdAt : max), "");
@@ -434,5 +436,7 @@ export function materializeAutoNotes(projectId: string, idleMs = AUTO_NOTE_IDLE_
       done: JSON.stringify(commands.map((c) => "$ " + c)), next: "[]", files: JSON.stringify(files.slice(0, 200)),
       pinned: false, createdAt: at, updatedAt: at,
     }).run();
+    added = true;
   }
+  if (added) changed(projectId);
 }

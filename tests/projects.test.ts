@@ -193,6 +193,28 @@ describe("shared project context across agents", () => {
     }
   });
 
+  test("reading a project announces no change (the console refreshes on project.updated)", async () => {
+    const list = await (await api("/api/projects")).json() as { projects: { id: string; root: string }[] };
+    const project = list.projects.find((p) => p.root === repo)!;
+    // The runtime runs in its own process: listen on its event stream.
+    const events = await fetch(base + "/api/events", { headers: { authorization: "Bearer " + token } });
+    const reader = events.body!.getReader();
+    let text = "";
+    const collect = (async () => { for (;;) { const { value, done } = await reader.read(); if (done) return; text += new TextDecoder().decode(value); } })();
+    // Changes from earlier tests are announced up to 500 ms late: let them pass first.
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const start = text.length;
+    for (let i = 0; i < 3; i++) {
+      expect((await api(`/api/projects/${project.id}`)).status).toBe(200);
+      expect((await api("/api/projects")).status).toBe(200);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await reader.cancel();
+    await collect.catch(() => {});
+    expect(text).toContain("stream.ready");
+    expect(text.slice(start)).not.toContain("project.updated");
+  }, 30_000);
+
   test("dashboard API: list, edit, notes, todos and the explicit AGENTS.md save", async () => {
     const list = await (await api("/api/projects")).json() as { projects: { id: string; root: string; openTodos: number }[] };
     const project = list.projects.find((p) => p.root === repo)!;

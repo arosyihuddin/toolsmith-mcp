@@ -301,7 +301,7 @@ describe("default tool permissions", () => {
     ...init,
     headers: { authorization: "Bearer test-toolsmith-token", "content-type": "application/json", ...(init.headers ?? {}) },
   });
-  type Tool = { name: string; permission: string; permissionOverride: string | null; defaultPermission: string | null; sectionPermission: string };
+  type Tool = { name: string; permission: string; permissionOverride: string | null; defaultPermission: string | null; sectionPermission: string; exposed: boolean };
   const catalog = async () => ((await (await api("/api/tools")).json()) as { tools: Tool[] }).tools;
 
   test("todo, wait and context_notes default to always_allow; others keep the section policy", async () => {
@@ -343,4 +343,23 @@ describe("default tool permissions", () => {
     }
     for (const name of names) expect((await catalog()).find((tool) => tool.name === name)!.permissionOverride).toBeNull();
   });
+
+  test("bulk PATCH turns a whole category off and on for MCP clients", async () => {
+    const names = ["system_info", "hardware_info"];
+    const { client, transport } = await createClient();
+    try {
+      const off = await api("/api/tools/bulk", { method: "PATCH", body: JSON.stringify({ names, exposed: false }) });
+      expect(off.ok).toBe(true);
+      const updated = ((await off.json()) as { tools: Tool[] }).tools;
+      for (const name of names) expect(updated.find((tool) => tool.name === name)!.exposed).toBe(false);
+      const listed = new Set((await client.listTools()).tools.map((tool) => tool.name));
+      for (const name of names) expect(listed.has(name)).toBe(false);
+      expect((await api("/api/tools/bulk", { method: "PATCH", body: JSON.stringify({ names, exposed: "no" }) })).status).toBe(400);
+      expect((await api("/api/tools/bulk", { method: "PATCH", body: JSON.stringify({ names }) })).status).toBe(400);
+    } finally {
+      await api("/api/tools/bulk", { method: "PATCH", body: JSON.stringify({ names, exposed: true }) });
+      await transport.close();
+    }
+    for (const name of names) expect((await catalog()).find((tool) => tool.name === name)!.exposed).toBe(true);
+  }, 30_000);
 });

@@ -1,3 +1,4 @@
+import { serverInstructions } from "./instructions";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation";
@@ -22,9 +23,10 @@ const sharedJsonSchemaValidator: jsonSchemaValidator = {
 };
 
 export async function createServer() {
+  const instructions = serverInstructions();
   const server = new McpServer(
     { name: "toolsmith-mcp-server", version: TOOLSMITH_VERSION },
-    { jsonSchemaValidator: sharedJsonSchemaValidator },
+    { jsonSchemaValidator: sharedJsonSchemaValidator, ...(instructions ? { instructions } : {}) },
   );
   try {
     await registerTools(server);

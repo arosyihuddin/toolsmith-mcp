@@ -65,6 +65,17 @@ afterAll(() => {
 });
 
 describe("MCP Streamable HTTP integration", () => {
+
+test("tells every client the project workflow on initialize", async () => {
+  const { client, transport } = await createClient();
+  try {
+    const instructions = client.getInstructions() ?? "";
+    for (const tool of ["project_context", "project_todo", "project_memory", "project_handoff"]) expect(instructions).toContain(tool);
+  } finally {
+    await transport.close();
+  }
+});
+
   test("rejects missing and invalid Bearer tokens", async () => {
     const missing = await fetch(endpoint, { method: "GET" });
     expect(missing.status).toBe(401);

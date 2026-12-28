@@ -18,6 +18,13 @@ import { handleConnectionsApi } from "./connections-api";
 export async function handleDashboardRequest(request: Request): Promise<Response> {
   const url = new URL(request.url);
 
+  if (url.pathname.startsWith("/api/server/")) {
+    // Server Mode is loaded the first time the console opens it.
+    const { handleServerApi } = await import("../server");
+    const serverResponse = await handleServerApi(request, url);
+    if (serverResponse) return serverResponse;
+  }
+
   const processResponse = await handleProcessesApi(request, url);
   if (processResponse) return processResponse;
 

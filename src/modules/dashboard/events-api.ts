@@ -1,6 +1,7 @@
 import os from "node:os";
 import { TOOLSMITH_VERSION } from "../../lib/version";
 import { subscribeDashboardEvents } from "./events";
+import { closeStream, openStream, setTopics, WatchError } from "./watch";
 import { getProcessSnapshots } from "../process";
 import { config } from "../../lib/config";
 import { listApprovals } from "../approval";
@@ -80,6 +81,7 @@ async function getDashboardTelemetry(): Promise<unknown> {
 }
 
 export async function handleEventsApi(request: Request, url: URL): Promise<Response | null> {
+  if (url.pathname === "/api/events/watch" && request.method === "POST") return handleWatch(request);
   if (url.pathname !== "/api/events" || request.method !== "GET") return null;
   const encoder = new TextEncoder();
   let cleanup = () => {};
@@ -96,6 +98,10 @@ export async function handleEventsApi(request: Request, url: URL): Promise<Respo
           cleanup();
         }
       };
+
+      // Clients that support topics register them with POST /api/events/watch and this id.
+      const watcher = openStream(send);
+      send("stream.ready", { id: watcher.id, watch: true });
 
       send("dashboard.snapshot", {
         approvals: listApprovals(),
@@ -139,6 +145,7 @@ export async function handleEventsApi(request: Request, url: URL): Promise<Respo
       );
       const onAbort = () => cleanup();
       cleanup = () => {
+        closeStream(watcher);
         unsubscribe();
         clearInterval(telemetryTimer);
         clearInterval(processMetricsTimer);
@@ -163,4 +170,16 @@ export async function handleEventsApi(request: Request, url: URL): Promise<Respo
       "x-accel-buffering": "no",
     },
   });
+}
+
+async function handleWatch(request: Request): Promise<Response> {
+  let body: { stream?: unknown; topics?: unknown };
+  try { body = (await request.json()) as typeof body; } catch { return Response.json({ error: "Body harus JSON" }, { status: 400 }); }
+  try {
+    if (typeof body.stream !== "string") throw new WatchError("stream wajib diisi");
+    return Response.json({ topics: setTopics(body.stream, body.topics) });
+  } catch (error) {
+    const status = error instanceof WatchError ? error.status : 500;
+    return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status });
+  }
 }

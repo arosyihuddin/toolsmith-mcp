@@ -89,7 +89,7 @@ export function registerBrowserTools(server: McpServer) {
   });
 
   registerExposedTool(server, "browser_tab_new", {
-    description: `Open a new browser tab, optionally at a URL, and make it active. ${EXTENSION_HINT}`,
+    description: `Open a new browser tab, optionally at a URL. The tab opens in the background so the user's current tab stays in front; use the returned tabId with other browser tools (they work on background tabs), and browser_tab_select only when the user should see it. ${EXTENSION_HINT}`,
     inputSchema: {
       url: z.string().min(1).optional().describe("URL to open in the new tab. Only http, https, and about URLs are allowed."),
       client: clientArg,

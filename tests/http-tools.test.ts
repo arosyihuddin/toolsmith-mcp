@@ -34,7 +34,7 @@ const browserTools = [
   "browser_press_key", "browser_screenshot", "browser_wait",
   "browser_back", "browser_forward", "browser_reload", "browser_scroll",
   "browser_select_option", "browser_wait_for", "browser_get_text",
-  "browser_list_credentials", "browser_fill_credential",
+  "browser_list_credentials", "browser_fill_credential", "browser_done",
 ] as const;
 
 const projectTools = ["project_context", "project_memory", "project_search", "project_summary", "project_handoff", "project_todo", "skill_list", "skill_load"] as const;

@@ -236,6 +236,7 @@ const staticTools: Omit<
   ["browser_get_text", "Browser", "low", "Read the page or an element as compact Markdown."],
   ["browser_list_credentials", "Browser", "low", "List saved website accounts (names, domains, usernames; never passwords)."],
   ["browser_fill_credential", "Browser", "high", "Fill a saved account into a login form without exposing its secrets."],
+  ["browser_done", "Browser", "medium", "Mark the browser task finished; optionally close every tab Toolsmith opened."],
 ].map(([name, group, risk, description]) => ({
   name,
   group,

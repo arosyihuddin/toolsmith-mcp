@@ -363,6 +363,9 @@ function connectFakeExtension(token: string): Promise<FakeExtension> {
         case "back":
           reply({ tabId: 1, echo: message.params });
           break;
+        case "done":
+          reply({ done: true, closed: message.params.closeTabs ? [7, 8] : [] });
+          break;
         default:
           ws.send(JSON.stringify({ type: "result", id: message.id, ok: false, error: `Unknown method ${message.method}` }));
       }
@@ -539,6 +542,14 @@ describe("browser tools over HTTP with a fake extension", () => {
       const scroll = await client.callTool({ name: "browser_scroll", arguments: { ref: "[ref=e4]", direction: "down", amount: 300 } });
       expect(scroll.isError).not.toBe(true);
       expect(extension.commands.find((c) => c.method === "scroll")?.params).toEqual({ ref: "e4", direction: "down", amount: 300 });
+
+      const done = await callToolWithApproval(client, "browser_done", { closeTabs: true });
+      expect(done.isError).not.toBe(true);
+      expect(textContent(done)).toContain("\"closed\"");
+      expect(extension.commands.filter((c) => c.method === "done").at(-1)?.params).toEqual({ closeTabs: true });
+      const doneKeep = await callToolWithApproval(client, "browser_done", {});
+      expect(doneKeep.isError).not.toBe(true);
+      expect(extension.commands.filter((c) => c.method === "done").at(-1)?.params).toEqual({ closeTabs: false });
 
       const waitNone = await client.callTool({ name: "browser_wait_for", arguments: {} });
       expect(waitNone.isError).toBe(true);

@@ -110,6 +110,17 @@ export function registerBrowserTools(server: McpServer) {
     catch (error) { return errorResult(errorMessage(error)); }
   });
 
+  registerExposedTool(server, "browser_done", {
+    description: `Call once when the whole browser task is finished, not after each step. It marks the Toolsmith tabs as done (✅ in the tab group and overlay) so the user knows the agent has stopped. Set closeTabs to true to close every tab Toolsmith opened in one call, instead of calling browser_tab_close for each; tabs the user already had open, and tabs the user has taken over, are never closed. Without this call the status turns done on its own after a minute without browser commands. ${EXTENSION_HINT}`,
+    inputSchema: {
+      closeTabs: z.boolean().optional().describe("Close every tab Toolsmith opened (the Toolsmith tab group). Default false: the tabs stay open for the user to look at."),
+      client: clientArg,
+    }, annotations: browserState,
+  }, async ({ closeTabs, client }) => {
+    try { return result(await dispatch("done", { closeTabs: closeTabs === true }, client)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
   registerExposedTool(server, "browser_tab_select", {
     description: `Make a browser tab the active tab. ${EXTENSION_HINT}`,
     inputSchema: {

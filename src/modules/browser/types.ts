@@ -31,7 +31,8 @@ export type BrowserMethod =
   | "select_option"
   | "wait_for"
   | "get_text"
-  | "fill_credential";
+  | "fill_credential"
+  | "done";
 
 export type BrowserClientInfo = {
   clientId: string;

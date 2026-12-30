@@ -14,6 +14,7 @@ export type BrowserMethod =
   | "tabs.select"
   | "navigate"
   | "snapshot"
+  | "inspect"
   | "click"
   | "hover"
   | "drag"

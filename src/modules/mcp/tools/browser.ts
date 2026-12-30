@@ -152,6 +152,28 @@ export function registerBrowserTools(server: McpServer) {
     catch (error) { return errorResult(errorMessage(error)); }
   });
 
+  registerExposedTool(server, "browser_inspect_dom", {
+    description: `Read-only inspection of matching DOM elements and their ancestor chain, including tag names, attributes, href, role, tabindex, inline onclick, shadow-root summary and bounded outerHTML. This is a diagnostic tool; it does not click or modify the page. Registered addEventListener callbacks cannot be enumerated. `,
+    inputSchema: {
+      selector: z.string().min(1).max(500).describe("CSS selector for the element to inspect, for example ytd-thumbnail or #thumbnail."),
+      index: z.number().int().min(0).max(10000).optional().describe("Zero-based index of the first matching element. Defaults to 0."),
+      maxResults: z.number().int().min(1).max(5).optional().describe("Maximum matching elements to return. Defaults to 3."),
+      ancestorDepth: z.number().int().min(0).max(10).optional().describe("Maximum number of ancestors to include. Defaults to 6."),
+      tabId: tabIdArg,
+      client: clientArg,
+    }, annotations: readOnly,
+  }, async ({ selector, index, maxResults, ancestorDepth, tabId, client }) => {
+    try {
+      return result(await dispatch("inspect", {
+        selector,
+        ...(index !== undefined ? { index } : {}),
+        ...(maxResults !== undefined ? { maxResults } : {}),
+        ...(ancestorDepth !== undefined ? { ancestorDepth } : {}),
+        ...(tabId ? { tabId } : {}),
+      }, client));
+    } catch (error) { return errorResult(newerExtensionHint(errorMessage(error))); }
+  });
+
   registerExposedTool(server, "browser_click", {
     description: `Click an element by its snapshot ref and return a fresh snapshot when available. Use button "right" to open a page's own context menu (the browser's built-in menu does not appear), clickCount 2 for a double click, and modifiers for Shift/Control/Alt/Meta clicks. Native dropdowns (combobox/listbox from a <select>) cannot be opened by clicking; use browser_select_option for those. ${EXTENSION_HINT}`,
     inputSchema: {

@@ -336,6 +336,9 @@ function connectFakeExtension(token: string): Promise<FakeExtension> {
         case "snapshot":
           reply({ url: "https://example.com/", title: "Example", snapshot: "- button \"Go\" [ref=e1]" });
           break;
+        case "inspect":
+          reply({ url: "https://example.com/", title: "Example", selector: message.params.selector, matchCount: 1, returned: 1, items: [] });
+          break;
         case "click":
           reply({ url: "https://example.com/done", title: "Done", snapshot: "- heading \"Done\"" });
           break;
@@ -454,6 +457,14 @@ describe("browser tools over HTTP with a fake extension", () => {
       expect(clickCommand?.params).toEqual({ ref: "e1" });
       // The command names the MCP client that asked for it (for the overlay).
       expect(clickCommand?.caller).toEqual({ name: "toolsmith-browser-tools-test", version: "0.1.0" });
+
+      const inspected = await client.callTool({
+        name: "browser_inspect_dom",
+        arguments: { selector: "ytd-thumbnail", index: 1, maxResults: 2, ancestorDepth: 4, tabId: 7 },
+      });
+      expect(inspected.isError).not.toBe(true);
+      const inspectCommand = extension.commands.find((command) => command.method === "inspect");
+      expect(inspectCommand?.params).toEqual({ selector: "ytd-thumbnail", index: 1, maxResults: 2, ancestorDepth: 4, tabId: 7 });
 
       const shot = await client.callTool({ name: "browser_screenshot", arguments: {} });
       expect(shot.isError).not.toBe(true);

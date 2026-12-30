@@ -217,6 +217,7 @@ const staticTools: Omit<
   ["browser_tab_select", "Browser", "medium", "Make a tab in the connected browser the active tab."],
   ["browser_navigate", "Browser", "high", "Navigate a tab in the connected browser to a URL."],
   ["browser_snapshot", "Browser", "low", "Capture an accessibility-style snapshot of the page."],
+  ["browser_inspect_dom", "Browser", "low", "Read-only inspection of DOM elements and bounded ancestor markup."],
   ["browser_click", "Browser", "high", "Click a page element by its snapshot ref (left, right or middle button, single or double)."],
   ["browser_hover", "Browser", "medium", "Move the mouse over a page element by its snapshot ref."],
   ["browser_drag", "Browser", "high", "Drag a page element onto another by their snapshot refs."],

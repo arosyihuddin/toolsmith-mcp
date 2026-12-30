@@ -53,7 +53,7 @@ beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "ts-tailremote-"));
   const cli = join(dir, "tailremote");
   // A fake CLI: status, start/stop, direct token (read from a file so tests can rotate it).
-  writeFileSync(join(dir, "status.txt"), STATUS(fake.port!));
+  writeFileSync(join(dir, "status.txt"), STATUS(fake.port!!));
   writeFileSync(join(dir, "token.txt"), token);
   writeFileSync(cli, `#!/bin/sh
 case "$1" in
@@ -103,7 +103,7 @@ describe("TailRemote minimum version", () => {
   });
 
   test("an older TailRemote is reported and its viewer refused before any token is read", async () => {
-    writeFileSync(join(dir, "status.txt"), STATUS(fake.port, true, "2.4.0"));
+    writeFileSync(join(dir, "status.txt"), STATUS(fake.port!, true, "2.4.0"));
     resetRemoteDesktopProxyCache();
     const before = seen.length;
     try {
@@ -114,7 +114,7 @@ describe("TailRemote minimum version", () => {
       expect(await view!.text()).toContain("TailRemote 2.4.0 terlalu lama");
       expect(seen.length).toBe(before);
     } finally {
-      writeFileSync(join(dir, "status.txt"), STATUS(fake.port));
+      writeFileSync(join(dir, "status.txt"), STATUS(fake.port!));
       resetRemoteDesktopProxyCache();
     }
   });
@@ -217,12 +217,12 @@ describe("remote desktop API", () => {
     // URL parsing already normalizes "..": it never reaches the proxy.
     expect(await call("/api/remote-desktop/view/../../etc/passwd")).toBeNull();
     expect((await call("/api/remote-desktop/view/a/%2e%2e%5c%2e%2e/b"))!.status).toBe(400);
-    writeFileSync(join(dir, "status.txt"), STATUS(fake.port!, false));
+    writeFileSync(join(dir, "status.txt"), STATUS(fake.port!!, false));
     resetRemoteDesktopProxyCache();
     const res = (await call("/api/remote-desktop/view/"))!;
     expect(res.status).toBe(409);
     expect((await res.json()).error).toContain("tidak berjalan");
-    writeFileSync(join(dir, "status.txt"), STATUS(fake.port!));
+    writeFileSync(join(dir, "status.txt"), STATUS(fake.port!!));
   });
 
   test("start and stop run the CLI", async () => {

@@ -45,6 +45,7 @@ const LAUNCHER = join(BIN, "toolsmith");
 const BUN_BIN = join(BIN, "bun");
 const REPOSITORY = "https://github.com/arosyihuddin/toolsmith-mcp.git";
 const RELEASE_API = "https://api.github.com/repos/arosyihuddin/toolsmith-mcp/releases/latest";
+const RELEASES_LIST_API = "https://api.github.com/repos/arosyihuddin/toolsmith-mcp/releases?per_page=10";
 const SERVICE = "toolsmith.service";
 const args = process.argv.slice(2);
 const command = args[0] ?? "help";
@@ -312,6 +313,51 @@ async function fetchSource(channel: "stable" | "nightly", destination: string) {
       const releaseInfo = JSON.parse(await readFile(join(destination, "release.json"), "utf8")) as { commit?: string };
       if (!releaseInfo.commit) throw new Error(`Release ${ref} is missing its release.json commit metadata.`);
       return { channel, version, commit: releaseInfo.commit, ref };
+    }
+    try {
+      print("Checking latest nightly GitHub Release...");
+      const response = await fetch(RELEASES_LIST_API, {
+        headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.ok) {
+        const releases = (await response.json()) as {
+          tag_name?: string;
+          draft?: boolean;
+          prerelease?: boolean;
+          assets?: { name: string; browser_download_url: string }[];
+        }[];
+        const release = releases.find((item) => !item.draft && item.tag_name && (item.prerelease || item.tag_name.includes("-nightly")));
+        if (release?.tag_name && /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(release.tag_name)) {
+          const ref = release.tag_name;
+          const version = ref.replace(/^v/, "");
+          const assetName = `toolsmith-${version}.tar.gz`;
+          const asset = release.assets?.find((item) => item.name === assetName);
+          const sums = release.assets?.find((item) => item.name === "SHA256SUMS");
+          if (asset && sums) {
+            print(`Downloading nightly release ${ref}...`);
+            const archive = join(scratch, assetName);
+            await downloadToFile(asset.browser_download_url, archive);
+            const sumsPath = join(scratch, "SHA256SUMS");
+            await downloadToFile(sums.browser_download_url, sumsPath);
+            const expected = (await readFile(sumsPath, "utf8"))
+              .split(/\r?\n/)
+              .map((line) => line.trim().split(/\s+/))
+              .find((parts) => parts[1] === assetName || parts[1] === "*" + assetName)?.[0];
+            if (!expected) throw new Error(`SHA256SUMS does not list ${assetName}.`);
+            const actual = await sha256OfFile(archive);
+            if (actual !== expected.toLowerCase()) throw new Error(`Checksum mismatch for ${assetName} (expected ${expected}, got ${actual}).`);
+            print("Checksum verified.");
+            await mkdir(destination, { recursive: true });
+            run("tar", ["-xzf", archive, "-C", destination]);
+            const releaseInfo = JSON.parse(await readFile(join(destination, "release.json"), "utf8")) as { commit?: string };
+            return { channel, version, commit: releaseInfo.commit ?? "unknown", ref };
+          }
+        }
+      }
+    } catch (err) {
+      print(`Prebuilt nightly release unavailable (${err instanceof Error ? err.message : String(err)}), falling back to main branch...`);
+      await rm(destination, { recursive: true, force: true });
     }
     print("Fetching latest source from branch main (nightly)...");
     let commit = "unknown";

@@ -370,6 +370,7 @@ export function recordToolActivity(input: { tool: string; args: unknown; agent: 
   if (!isChange && !isCommand) return;
   const cwd = (input.args && typeof input.args === "object" && typeof (input.args as Record<string, unknown>).cwd === "string")
     ? String((input.args as Record<string, unknown>).cwd) : input.defaultCwd;
+  if (input.tool === "bash" && !(input.args as { cwd?: string } | undefined)?.cwd) return;
   const candidates = pathsIn(input.args).map((p) => resolve(cwd, p));
   if (!candidates.length) candidates.push(resolve(cwd));
   for (const candidate of candidates) {

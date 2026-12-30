@@ -52,13 +52,9 @@ export function check(condition: unknown, message: string, status = 409): assert
   if (!condition) throw new ProjectError(message, status);
 }
 
+// Only credentials are held back. Paths and routes are ordinary content in project notes.
 function unsafeText(text: string) {
-  return (
-    redactSecrets(text) !== text ||
-    /••••|-----BEGIN .*PRIVATE KEY|(?:^|[\s"'=(])(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)|(?:^|\n)\s*\$\s|:\/\/[^\s/]+@/m.test(
-      text,
-    )
-  );
+  return redactSecrets(text) !== text || /••••|-----BEGIN .*PRIVATE KEY|:\/\/[^\s/:@]+:[^\s/@]+@/.test(text);
 }
 export function unsafe(value: unknown): boolean {
   if (typeof value === "string") return unsafeText(value);
@@ -66,8 +62,7 @@ export function unsafe(value: unknown): boolean {
   return Object.values(value).some(unsafe);
 }
 export function shareable(e: Change) {
-  if (unsafe(e.author) || unsafe(e.value)) return false;
-  return e.value?.kind !== "handoff" || e.value.files.every((f) => !f.split(/[\\/]/).includes(".."));
+  return !unsafe(e.author) && !unsafe(e.value);
 }
 
 export function history(project: string, brain: string, item: string) {
@@ -223,7 +218,7 @@ export function commit(
     id,
     value,
   });
-  if (shared) check(shareable(event), "Data sensitif atau path absolut. Tinjau isi sebelum berbagi.", 422);
+  if (shared) check(shareable(event), "Isi ini terlihat memuat rahasia (token, password, atau kunci). Hapus dulu sebelum berbagi.", 422);
   append(project, brain, event, !!shared && link.mode === "replica", resolving);
   emitBrainChange({ project, brain, origin: event.origin, source: "local" });
   return event.revision;

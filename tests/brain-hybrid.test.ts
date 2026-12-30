@@ -208,14 +208,13 @@ test("automatic sync, restricted categories, sensitive input, checkpoint recover
     await tool(hubClient, "project_todo", { action: "add", title: "secret=synthetic_example" });
     const review = await a.brain("preview", { categories });
     expect(review.local.blocked.length).toBe(1);
-    await a.brain("hub", { categories, confirm: true }, 422);
     const blocked = (await a.detail()).todos[0];
     await tool(hubClient, "project_todo", { action: "remove", id: blocked.id });
     await a.brain("hub", { categories, confirm: true });
     const config = { ...(await a.brain("invite", {})), categories, endpoint: a.base, confirm: true };
     await b.brain("join", config);
     const project = (await a.detail()).project;
-    await a.api("/api/projects/" + project.id + "/todos", { title: "/home/example/private" }, 422);
+    await a.api("/api/projects/" + project.id + "/todos", { title: "password=synthetic_example" }, 422);
     expect((await a.detail()).todos).toHaveLength(0);
     await a.api("/api/projects/" + project.id + "/todos", { title: "from dashboard" }, 201);
     for (let i = 0; i < 80 && !(await b.detail()).todos.length; i++) await Bun.sleep(100);

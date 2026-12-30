@@ -199,8 +199,7 @@ export function inventory(project: string, kinds: Kind[], seed = false) {
   for (const { kind, id, author, data, ambiguous } of selected) {
     if (
       ambiguous ||
-      unsafe([author, data]) ||
-      (Array.isArray(data) && data.some((s) => /(^|[\\/])\.\.([\\/]|$)/.test(s)))
+      unsafe([author, data])
     ) {
       blocked.push(itemKey(kind, id));
       continue;

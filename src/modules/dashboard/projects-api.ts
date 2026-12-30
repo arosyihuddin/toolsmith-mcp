@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { brainApi } from "../brain/api";
 import {
   addNote, addTodo, createProject, deleteNote, deleteProject, deleteTodo, getProject, listActivity,
@@ -43,6 +46,19 @@ function detail(id: string) {
  * PATCH/DELETE      /api/projects/:id/todos/:todoId
  * GET               /api/projects/:id/activity
  */
+/** Absolute project folder. "~" and relative paths start at home; `newName` creates that folder inside. */
+function projectFolder(input: string, newName?: string): string {
+  if (!input.trim()) return "";
+  const base = resolve(homedir(), input.trim().replace(/^~(?=$|\/)/, homedir()));
+  if (newName === undefined) return base;
+  if (!newName || newName === "." || newName === ".." || /[\\/\0]/.test(newName)) throw new ProjectError("Nama folder tidak valid");
+  if (!existsSync(base) || !statSync(base).isDirectory()) throw new ProjectError("Folder lokasi tidak ditemukan: " + input);
+  const target = join(base, newName);
+  if (existsSync(target)) throw new ProjectError("Folder sudah ada: " + target, 409);
+  mkdirSync(target);
+  return target;
+}
+
 export async function handleProjectsApi(request: Request, url: URL): Promise<Response | null> {
   if (!url.pathname.startsWith("/api/projects")) return null;
   const method = request.method;
@@ -55,7 +71,9 @@ export async function handleProjectsApi(request: Request, url: URL): Promise<Res
       if (method === "GET") return json({ projects: listProjects() });
       if (method === "POST") {
         const input = await body(request);
-        return json({ project: createProject({ root: String(input.root ?? ""), name: input.name ? String(input.name) : undefined }, actor(request)) }, 201);
+        const name = input.name ? String(input.name).trim() : undefined;
+        const root = projectFolder(String(input.root ?? ""), input.create ? name ?? "" : undefined);
+        return json({ project: createProject({ root, name }, actor(request)) }, 201);
       }
       return json({ error: "Method not allowed" }, 405);
     }

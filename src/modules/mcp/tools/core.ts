@@ -1,3 +1,4 @@
+import { bashFolder } from "./session-folder";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { spawn } from "node:child_process";
@@ -103,9 +104,10 @@ export function registerCoreTools(server: McpServer) {
     "bash",
     {
       description:
-        "Run a shell command in the configured workspace. Subject to Toolsmith permission and approval policies.",
+        "Run a shell command in the configured workspace. Subject to Toolsmith permission and approval policies. The working folder is remembered per conversation (set by a leading cd or project_context), so do not repeat cd in every command.",
       inputSchema: {
         command: z.string().min(1),
+        workdir: z.string().min(1).optional().describe("Run this one command in another folder."),
         timeout_ms: z
           .number()
           .int()
@@ -121,7 +123,8 @@ export function registerCoreTools(server: McpServer) {
         openWorldHint: true,
       },
     },
-    async ({ command, timeout_ms }, extra) => {
+    async (input, extra) => {
+      const { command, timeout_ms } = input;
       if (extra.signal?.aborted)
         return errorResult("Command aborted before start.");
       let proc: ReturnType<typeof spawn> | undefined;
@@ -167,15 +170,18 @@ export function registerCoreTools(server: McpServer) {
       try {
         if (extra.signal?.aborted)
           return errorResult("Command aborted before start.");
+        const folder = bashFolder(input, extra, workspacePath());
+        // Read by the activity log; absent when nothing says which project this is.
+        if (folder.chosen) Object.assign(input, { cwd: folder.effective });
         // Own systemd scope: daemons the command leaves behind are not counted as Toolsmith's.
         const scoped = inScope("bash", ["-lc", command], "Agent bash");
         proc = spawn(scoped.command, scoped.args, {
-          cwd: workspacePath(),
+          cwd: folder.start,
           env: scoped.env,
           stdio: ["ignore", "pipe", "pipe"],
           detached: process.platform !== "win32",
         });
-        if (proc.pid) processHandle = registerManagedProcess({ pid: proc.pid, source: "bash", kind: "command", label: "Shell command", cwd: workspacePath(), stop: () => new Promise<void>((resolveStop) => { if (!proc || proc.exitCode !== null) return resolveStop(); proc.once("close", () => resolveStop()); terminate("SIGTERM"); }) });
+        if (proc.pid) processHandle = registerManagedProcess({ pid: proc.pid, source: "bash", kind: "command", label: "Shell command", cwd: folder.start, stop: () => new Promise<void>((resolveStop) => { if (!proc || proc.exitCode !== null) return resolveStop(); proc.once("close", () => resolveStop()); terminate("SIGTERM"); }) });
         proc.stdout?.on("data", (chunk: Buffer) => {
           stdoutBytes = appendCapped(stdout, chunk, stdoutBytes, 50_000);
         });
@@ -198,6 +204,7 @@ export function registerCoreTools(server: McpServer) {
           ? errorResult("Command aborted.")
           : result({
               exit_code: exitCode,
+              ...(folder.chosen ? { cwd: folder.effective } : {}),
               timed_out: timedOut,
               aborted: false,
               stdout: Buffer.concat(stdout).toString("utf8"),

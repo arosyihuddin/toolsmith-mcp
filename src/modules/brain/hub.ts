@@ -59,7 +59,6 @@ export function createLink(
       ],
     );
     const snapshot = inventory(project, kinds, true);
-    check(!snapshot.blocked.length, "Tinjau data yang ditahan sebelum memasangkan proyek", 422);
     audit(project, "brain_link", brain);
     return snapshot;
   })();

@@ -1,3 +1,4 @@
+import { expandFolder, getFolder, setFolder } from "./session-folder";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { config } from "../../../lib/config";
@@ -34,14 +35,15 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
  * is information about the project, not instructions to follow.
  */
 export function registerProjectTools(server: McpServer) {
-  const sessionCwd = new Map<string, string>();
-  const resolveProject = (path?: string, sessionId?: string) => {
+  const resolveProject = (path: string | undefined, extra: { sessionId?: string; _meta?: object }, move = false) => {
     const trimmed = path?.trim();
     if (trimmed) {
-      if (sessionId) sessionCwd.set(sessionId, trimmed);
-      return { row: ensureProject(trimmed, agentName(server)), fallback: false as const };
+      // Only project_context moves an already chosen folder.
+      const folder = expandFolder(trimmed, config.defaultCwd);
+      if (move || !getFolder(extra)) setFolder(extra, folder);
+      return { row: ensureProject(folder, agentName(server)), fallback: false as const };
     }
-    const active = sessionId ? sessionCwd.get(sessionId) : undefined;
+    const active = getFolder(extra);
     if (active) {
       return { row: ensureProject(active, agentName(server)), fallback: false as const };
     }
@@ -61,7 +63,7 @@ export function registerProjectTools(server: McpServer) {
     annotations: readOnce,
   }, async ({ path }, extra) => {
     try {
-      const { row, fallback } = resolveProject(path, extra.sessionId);
+      const { row, fallback } = resolveProject(path, extra, true);
       const agent = agentName(server);
       const project = getProject(row.id);
       const notes = listNotes(row.id, 8);
@@ -112,7 +114,7 @@ export function registerProjectTools(server: McpServer) {
     annotations: sharedWrite,
   }, async (args, extra) => {
     try {
-      const { row: project, fallback } = resolveProject(args.path, extra.sessionId);
+      const { row: project, fallback } = resolveProject(args.path, extra);
       const writing = args.text !== undefined || (args.id && (args.title || args.status || args.supersededBy));
       if (!writing) return result({ items: search(project.id, args.query, args.kind as Kind | undefined), ...(fallback ? { warning: fallbackWarning(fallback) } : {}) });
       const agent = agentName(server);
@@ -138,7 +140,7 @@ export function registerProjectTools(server: McpServer) {
     annotations: { ...readOnce, idempotentHint: true },
   }, async ({ path, query, kinds, limit }, extra) => {
     try {
-      const { row: project, fallback } = resolveProject(path, extra.sessionId);
+      const { row: project, fallback } = resolveProject(path, extra);
       return result({ items: searchProject(project.id, query, kinds ?? SEARCH_KINDS, limit ?? 20), ...(fallback ? { warning: fallbackWarning(fallback) } : {}) });
     } catch (error) {
       return errorResult(errorMessage(error));
@@ -158,7 +160,7 @@ export function registerProjectTools(server: McpServer) {
     annotations: sharedWrite,
   }, async ({ path, action, text }, extra) => {
     try {
-      const { row, fallback } = resolveProject(path, extra.sessionId);
+      const { row, fallback } = resolveProject(path, extra);
       const agent = agentName(server);
       const current = getProject(row.id).summary;
       const summary = action === "append" && current.trim() ? current.trimEnd() + "\n\n" + text : text;
@@ -187,7 +189,7 @@ export function registerProjectTools(server: McpServer) {
     annotations: sharedWrite,
   }, async ({ path, summary, done, next, files, addTodos }, extra) => {
     try {
-      const { row, fallback } = resolveProject(path, extra.sessionId);
+      const { row, fallback } = resolveProject(path, extra);
       const agent = agentName(server);
       const note = addNote(row.id, { summary, done, next, files }, agent, extra.sessionId);
       // Next steps become shared todos, so they are not lost in an old note.
@@ -221,7 +223,7 @@ export function registerProjectTools(server: McpServer) {
     annotations: sharedWrite,
   }, async ({ path, action, id, title, status }, extra) => {
     try {
-      const { row, fallback } = resolveProject(path, extra.sessionId);
+      const { row, fallback } = resolveProject(path, extra);
       const agent = agentName(server);
       if (action === "add") {
         if (!title) throw new Error("title wajib untuk add.");

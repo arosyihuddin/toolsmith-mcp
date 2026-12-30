@@ -54,6 +54,13 @@ export interface ScopedCommand {
   unit?: string;
 }
 
+let literal: string[] | undefined;
+/** systemd 254+ rewrites $VAR and  in scope arguments, which mangles shell commands. */
+function literalArgs() {
+  literal ??= spawnSync("systemd-run", ["--help"], { encoding: "utf8" }).stdout?.includes("--expand-environment") ? ["--expand-environment=no"] : [];
+  return literal;
+}
+
 /**
  * Wrap a command so it starts in a new transient scope. Returns the original
  * command unchanged when scopes are not available.
@@ -64,7 +71,7 @@ export function inScope(command: string, args: string[], label: string, env: Nod
   const busEnv = { ...env, ...pick(userBusEnv(), ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]) };
   return {
     command: "systemd-run",
-    args: ["--user", "--scope", "--quiet", "--collect", "--unit", unit, "--description", describe(label, [command, ...args]), "--", command, ...args],
+    args: ["--user", "--scope", "--quiet", "--collect", ...literalArgs(), "--unit", unit, "--description", describe(label, [command, ...args]), "--", command, ...args],
     env: busEnv,
     unit,
   };

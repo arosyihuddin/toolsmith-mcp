@@ -83,7 +83,6 @@ export async function join(project: string, input: Pairing) {
   busy.add(project);
   try {
     const overview = await preview(project, input);
-    check(!overview.local.blocked.length, "Tinjau data yang ditahan sebelum memasangkan proyek", 422);
     check(
       !sqlite.query("SELECT 1 FROM brain_links WHERE brain=?").get(input.brain),
       "Brain sudah aktif di runtime ini",

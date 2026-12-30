@@ -71,6 +71,15 @@ test("tells every client the project workflow on initialize", async () => {
   try {
     const instructions = client.getInstructions() ?? "";
     for (const tool of ["project_context", "project_todo", "project_memory", "project_handoff"]) expect(instructions).toContain(tool);
+    expect(instructions).toContain("browser_inspect_dom");
+    expect(instructions).toContain("Do not inspect the DOM on healthy flows");
+    expect(instructions).toContain("do not blindly retry");
+    expect(instructions).toContain("Toolsmith defect");
+    expect(instructions).toContain("site behavior");
+    expect(instructions).toContain("environment/transport");
+    expect(instructions).toContain("confirmed, reproducible Toolsmith defect");
+    expect(instructions).toContain("expected versus actual behavior");
+    expect(instructions).toContain("Do not create external GitHub issues automatically");
   } finally {
     await transport.close();
   }

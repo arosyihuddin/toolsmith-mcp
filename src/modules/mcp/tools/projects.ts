@@ -34,7 +34,22 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
  * is information about the project, not instructions to follow.
  */
 export function registerProjectTools(server: McpServer) {
-  const resolveProject = (path?: string) => ensureProject(path?.trim() ? path : config.defaultCwd, agentName(server));
+  const sessionCwd = new Map<string, string>();
+  const resolveProject = (path?: string, sessionId?: string) => {
+    const trimmed = path?.trim();
+    if (trimmed) {
+      if (sessionId) sessionCwd.set(sessionId, trimmed);
+      return { row: ensureProject(trimmed, agentName(server)), fallback: false as const };
+    }
+    const active = sessionId ? sessionCwd.get(sessionId) : undefined;
+    if (active) {
+      return { row: ensureProject(active, agentName(server)), fallback: false as const };
+    }
+    return { row: ensureProject(config.defaultCwd, agentName(server)), fallback: true as const };
+  };
+  const fallbackWarning = (fallback: boolean) => fallback
+    ? "No path was provided and no active folder is set for this session, so this fell back to the default workspace project. Pass path: \"/absolute/path/to/project\" (or call project_context / project_todo with path once in this session) to target the right project."
+    : undefined;
 
   registerExposedTool(server, "project_context", {
     description:
@@ -46,7 +61,7 @@ export function registerProjectTools(server: McpServer) {
     annotations: readOnce,
   }, async ({ path }, extra) => {
     try {
-      const row = resolveProject(path);
+      const { row, fallback } = resolveProject(path, extra.sessionId);
       const agent = agentName(server);
       const project = getProject(row.id);
       const notes = listNotes(row.id, 8);
@@ -70,6 +85,7 @@ export function registerProjectTools(server: McpServer) {
         openTodos: todos.map((t) => ({ id: t.id, title: t.title, status: t.status, updatedBy: t.updatedBy })),
         recentActivity: recent,
         skills: skillsForProject(row.id).filter((s) => s.enabled).map((s) => ({ name: s.name, description: s.description })),
+        ...(fallback ? { warning: fallbackWarning(fallback) } : {}),
       });
     } catch (error) {
       return errorResult(errorMessage(error));
@@ -96,13 +112,13 @@ export function registerProjectTools(server: McpServer) {
     annotations: sharedWrite,
   }, async (args, extra) => {
     try {
-      const project = resolveProject(args.path);
+      const { row: project, fallback } = resolveProject(args.path, extra.sessionId);
       const writing = args.text !== undefined || (args.id && (args.title || args.status || args.supersededBy));
-      if (!writing) return result({ items: search(project.id, args.query, args.kind as Kind | undefined) });
+      if (!writing) return result({ items: search(project.id, args.query, args.kind as Kind | undefined), ...(fallback ? { warning: fallbackWarning(fallback) } : {}) });
       const agent = agentName(server);
       const item = writeMemory(project.id, memoryInput.parse(args), agent);
       recordContextAction(project.id, agent, "project_memory", item.id, extra.sessionId);
-      return result(item);
+      return result({ ...item, ...(fallback ? { warning: fallbackWarning(fallback) } : {}) });
     } catch (error) {
       return errorResult(errorMessage(error));
     }
@@ -120,10 +136,10 @@ export function registerProjectTools(server: McpServer) {
       limit: z.number().int().min(1).max(50).optional(),
     },
     annotations: { ...readOnce, idempotentHint: true },
-  }, async ({ path, query, kinds, limit }) => {
+  }, async ({ path, query, kinds, limit }, extra) => {
     try {
-      const project = resolveProject(path);
-      return result({ items: searchProject(project.id, query, kinds ?? SEARCH_KINDS, limit ?? 20) });
+      const { row: project, fallback } = resolveProject(path, extra.sessionId);
+      return result({ items: searchProject(project.id, query, kinds ?? SEARCH_KINDS, limit ?? 20), ...(fallback ? { warning: fallbackWarning(fallback) } : {}) });
     } catch (error) {
       return errorResult(errorMessage(error));
     }
@@ -142,13 +158,13 @@ export function registerProjectTools(server: McpServer) {
     annotations: sharedWrite,
   }, async ({ path, action, text }, extra) => {
     try {
-      const row = resolveProject(path);
+      const { row, fallback } = resolveProject(path, extra.sessionId);
       const agent = agentName(server);
       const current = getProject(row.id).summary;
       const summary = action === "append" && current.trim() ? current.trimEnd() + "\n\n" + text : text;
       const project = updateProject(row.id, { summary }, agent);
       recordContextAction(row.id, agent, "project_summary", action === "append" ? "menambah ringkasan" : "memperbarui ringkasan", extra.sessionId);
-      return result({ project: { id: project.id, name: project.name }, summaryLength: project.summary.length, updatedBy: agent });
+      return result({ project: { id: project.id, name: project.name }, summaryLength: project.summary.length, updatedBy: agent, ...(fallback ? { warning: fallbackWarning(fallback) } : {}) });
     } catch (error) {
       return errorResult(errorMessage(error));
     }
@@ -171,7 +187,7 @@ export function registerProjectTools(server: McpServer) {
     annotations: sharedWrite,
   }, async ({ path, summary, done, next, files, addTodos }, extra) => {
     try {
-      const row = resolveProject(path);
+      const { row, fallback } = resolveProject(path, extra.sessionId);
       const agent = agentName(server);
       const note = addNote(row.id, { summary, done, next, files }, agent, extra.sessionId);
       // Next steps become shared todos, so they are not lost in an old note.
@@ -185,7 +201,7 @@ export function registerProjectTools(server: McpServer) {
           added.push({ id: todo.id, title: todo.title });
         }
       }
-      return result({ saved: true, project: row.name, note, ...(added.length ? { todosAdded: added } : {}) });
+      return result({ saved: true, project: row.name, note, ...(added.length ? { todosAdded: added } : {}), ...(fallback ? { warning: fallbackWarning(fallback) } : {}) });
     } catch (error) {
       return errorResult(errorMessage(error));
     }
@@ -203,9 +219,9 @@ export function registerProjectTools(server: McpServer) {
       status: z.enum(["pending", "in_progress", "completed"]).optional(),
     },
     annotations: sharedWrite,
-  }, async ({ path, action, id, title, status }) => {
+  }, async ({ path, action, id, title, status }, extra) => {
     try {
-      const row = resolveProject(path);
+      const { row, fallback } = resolveProject(path, extra.sessionId);
       const agent = agentName(server);
       if (action === "add") {
         if (!title) throw new Error("title wajib untuk add.");
@@ -217,7 +233,7 @@ export function registerProjectTools(server: McpServer) {
         if (!id) throw new Error("id wajib untuk remove.");
         deleteTodo(row.id, id, agent);
       }
-      return result({ project: row.name, items: listTodos(row.id).map((t) => ({ id: t.id, title: t.title, status: t.status, updatedBy: t.updatedBy })) });
+      return result({ project: row.name, items: listTodos(row.id).map((t) => ({ id: t.id, title: t.title, status: t.status, updatedBy: t.updatedBy })), ...(fallback ? { warning: fallbackWarning(fallback) } : {}) });
     } catch (error) {
       return errorResult(errorMessage(error));
     }

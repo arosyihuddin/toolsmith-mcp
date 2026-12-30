@@ -331,7 +331,7 @@ function connectFakeExtension(token: string): Promise<FakeExtension> {
         ws.send(JSON.stringify({ type: "result", id: message.id, ok: true, result }));
       switch (message.method) {
         case "tabs.list":
-          reply([{ id: 1, title: "Example", url: "https://example.com/", active: true }]);
+          reply([{ tabId: 1, title: "Example", url: "https://example.com/", active: true, groupId: 42, controlledBy: "toolsmith" }]);
           break;
         case "snapshot":
           reply({ url: "https://example.com/", title: "Example", snapshot: "- button \"Go\" [ref=e1]" });
@@ -445,6 +445,7 @@ describe("browser tools over HTTP with a fake extension", () => {
       expect(tabs.isError).not.toBe(true);
       expect(textContent(tabs)).toContain("Fake Browser");
       expect(textContent(tabs)).toContain("https://example.com/");
+      expect(JSON.parse(textContent(tabs)).tabs[0].groupId).toBe(42);
 
       const snapshot = await client.callTool({ name: "browser_snapshot", arguments: {} });
       expect(snapshot.isError).not.toBe(true);
@@ -554,13 +555,15 @@ describe("browser tools over HTTP with a fake extension", () => {
       expect(scroll.isError).not.toBe(true);
       expect(extension.commands.find((c) => c.method === "scroll")?.params).toEqual({ ref: "e4", direction: "down", amount: 300 });
 
-      const done = await callToolWithApproval(client, "browser_done", { closeTabs: true });
+      const doneMissingGroup = await client.callTool({ name: "browser_done", arguments: { closeTabs: true } });
+      expect(doneMissingGroup.isError).toBe(true);
+      const done = await callToolWithApproval(client, "browser_done", { groupId: 42, closeTabs: true });
       expect(done.isError).not.toBe(true);
       expect(textContent(done)).toContain("\"closed\"");
-      expect(extension.commands.filter((c) => c.method === "done").at(-1)?.params).toEqual({ closeTabs: true });
-      const doneKeep = await callToolWithApproval(client, "browser_done", {});
+      expect(extension.commands.filter((c) => c.method === "done").at(-1)?.params).toEqual({ groupId: 42, closeTabs: true });
+      const doneKeep = await callToolWithApproval(client, "browser_done", { groupId: 42 });
       expect(doneKeep.isError).not.toBe(true);
-      expect(extension.commands.filter((c) => c.method === "done").at(-1)?.params).toEqual({ closeTabs: false });
+      expect(extension.commands.filter((c) => c.method === "done").at(-1)?.params).toEqual({ groupId: 42, closeTabs: false });
 
       const waitNone = await client.callTool({ name: "browser_wait_for", arguments: {} });
       expect(waitNone.isError).toBe(true);

@@ -79,7 +79,7 @@ export function registerBrowserTools(server: McpServer) {
     });
 
   registerExposedTool(server, "browser_tab_list", {
-    description: `List open tabs in the connected browser, including the connected extension clients. ${EXTENSION_HINT}`,
+    description: `List open tabs in the connected browser, including Toolsmith groupId for tabs managed by a Toolsmith tab group. Use that groupId with browser_done to finish only that group. ${EXTENSION_HINT}`,
     inputSchema: { client: clientArg }, annotations: readOnly,
   }, async ({ client }) => {
     try {
@@ -111,13 +111,14 @@ export function registerBrowserTools(server: McpServer) {
   });
 
   registerExposedTool(server, "browser_done", {
-    description: `Call once when the whole browser task is finished, not after each step. It marks the Toolsmith tabs as done (✅ in the tab group and overlay) so the user knows the agent has stopped. Set closeTabs to true to close every tab Toolsmith opened in one call, instead of calling browser_tab_close for each; tabs the user already had open, and tabs the user has taken over, are never closed. Without this call the status turns done on its own after a minute without browser commands. ${EXTENSION_HINT}`,
+    description: `Finish one Toolsmith tab group only. Get groupId from browser_tab_list; other groups and existing user tabs are unaffected. Set closeTabs to true to close only tabs opened by Toolsmith in that group; user-owned or user-taken-over tabs stay open. Without this call the group status turns done after a minute without browser commands. ${EXTENSION_HINT}`,
     inputSchema: {
-      closeTabs: z.boolean().optional().describe("Close every tab Toolsmith opened (the Toolsmith tab group). Default false: the tabs stay open for the user to look at."),
+      groupId: z.number().int().positive().describe("Toolsmith groupId from browser_tab_list. Required when more than one group exists; always specify the target group."),
+      closeTabs: z.boolean().optional().describe("Close only tabs opened by Toolsmith in this group. Default false: keep them open."),
       client: clientArg,
     }, annotations: browserState,
-  }, async ({ closeTabs, client }) => {
-    try { return result(await dispatch("done", { closeTabs: closeTabs === true }, client)); }
+  }, async ({ groupId, closeTabs, client }) => {
+    try { return result(await dispatch("done", { groupId, closeTabs: closeTabs === true }, client)); }
     catch (error) { return errorResult(errorMessage(error)); }
   });
 

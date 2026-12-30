@@ -152,13 +152,25 @@ async function installSource(sourceDir: string) {
     await cp(from, join(APP, name), { recursive: true });
   }
   await writeConfig();
+  const prebuiltDist = join(sourceDir, "dist");
+  const hasPrebuiltDist =
+    existsSync(join(prebuiltDist, "index.js")) &&
+    existsSync(join(prebuiltDist, "ui")) &&
+    existsSync(join(prebuiltDist, "migrations"));
   await rm(join(APP, "dist"), { recursive: true, force: true });
-  print("Installing build dependencies...");
-  run(BUN_BIN, ["install", "--frozen-lockfile"], { cwd: APP });
-  print("Building Toolsmith...");
-  run(BUN_BIN, ["run", "build"], { cwd: APP });
-  print("Pruning development dependencies...");
-  run(BUN_BIN, ["install", "--production", "--frozen-lockfile"], { cwd: APP });
+  if (hasPrebuiltDist) {
+    print("Using pre-built dist/ from release archive (skipping local build)...");
+    await cp(prebuiltDist, join(APP, "dist"), { recursive: true });
+    print("Installing production dependencies...");
+    run(BUN_BIN, ["install", "--production", "--frozen-lockfile"], { cwd: APP });
+  } else {
+    print("Installing build dependencies...");
+    run(BUN_BIN, ["install", "--frozen-lockfile"], { cwd: APP });
+    print("Building Toolsmith...");
+    run(BUN_BIN, ["run", "build"], { cwd: APP });
+    print("Pruning development dependencies...");
+    run(BUN_BIN, ["install", "--production", "--frozen-lockfile"], { cwd: APP });
+  }
 }
 async function installLauncher() {
   await mkdir(BIN, { recursive: true });

@@ -9,6 +9,7 @@ import { registerRootTools } from "./root";
 import { registerBrowserTools } from "./browser";
 import { registerProjectTools } from "./projects";
 import { registerSkillTools } from "./skills";
+import { registerBraveTools } from "./brave";
 
 export async function registerTools(server: McpServer) {
   registerSystemTools(server);
@@ -21,4 +22,5 @@ export async function registerTools(server: McpServer) {
   registerBrowserTools(server);
   registerProjectTools(server);
   registerSkillTools(server);
+  registerBraveTools(server);
 }

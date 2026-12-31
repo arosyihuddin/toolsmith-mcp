@@ -28,6 +28,8 @@ const tunnelTools = ["tunnel_list", "tunnel_status", "tunnel_start", "tunnel_sto
 const nativeTools = ["read", "write", "edit", "bash", "find", "grep"] as const;
 const compatTools = ["glob", "eval", "context_notes", "wait", "todo", "ast_grep", "ast_edit", "github"] as const;
 
+const braveTools = ["brave_container_list", "brave_container_new_tab"] as const;
+
 const browserTools = [
   "browser_tab_list", "browser_tab_new", "browser_tab_close", "browser_tab_select",
   "browser_navigate", "browser_snapshot", "browser_inspect_dom", "browser_click", "browser_hover", "browser_drag", "browser_handle_dialog", "browser_upload_file", "browser_downloads", "browser_type",
@@ -132,7 +134,7 @@ describe("MCP Streamable HTTP tool coverage", () => {
     try {
       const result = await client.listTools();
       const names = new Set(result.tools.map((tool) => tool.name));
-      const expected = [...filesystemTools, ...computerTools, ...systemTools, ...tunnelTools, ...nativeTools, ...controlTools, ...compatTools, ...browserTools, ...projectTools];
+      const expected = [...filesystemTools, ...computerTools, ...systemTools, ...tunnelTools, ...nativeTools, ...controlTools, ...compatTools, ...browserTools, ...braveTools, ...projectTools];
 
       expect(result.tools).toHaveLength(expected.length);
 
@@ -142,6 +144,30 @@ describe("MCP Streamable HTTP tool coverage", () => {
 
       expect(names.size).toBe(expected.length);
 
+    } finally {
+      await transport.close();
+    }
+  }, 30_000);
+
+  test("lists Brave containers and rejects an unknown container without launching Brave", async () => {
+    const { client, transport } = await createClient();
+    try {
+      const listed = await callTool(client, "brave_container_list", {});
+      expect(listed.isError).not.toBe(true);
+      const body = JSON.parse((listed.content as Array<{ text: string }>)[0]!.text) as { containers: Array<{ name: string; id: string }> };
+      expect(Array.isArray(body.containers)).toBe(true);
+      for (const container of body.containers) {
+        expect(typeof container.name).toBe("string");
+        expect(typeof container.id).toBe("string");
+        expect(Object.keys(container).sort()).toEqual(["id", "name"]);
+      }
+
+      const rejected = await callToolWithApproval(client, "brave_container_new_tab", {
+        container: "__toolsmith_container_that_does_not_exist__",
+        url: "https://example.com",
+      });
+      expect(rejected.isError).toBe(true);
+      expect((rejected.content as Array<{ text: string }>)[0]!.text).toContain("was not found");
     } finally {
       await transport.close();
     }
@@ -312,6 +338,11 @@ describe("default tool permissions", () => {
       expect(tool.permission).toBe("always_allow");
       expect(tool.permissionOverride).toBeNull();
     }
+    const braveList = tools.find((item) => item.name === "brave_container_list")!;
+    expect(braveList.permission).toBe("always_allow");
+    const braveNewTab = tools.find((item) => item.name === "brave_container_new_tab")!;
+    expect(braveNewTab.defaultPermission).toBeNull();
+    expect(braveNewTab.permission).toBe("require_approval");
     const bash = tools.find((item) => item.name === "bash")!;
     expect(bash.defaultPermission).toBeNull();
     expect(bash.permission).toBe(bash.sectionPermission);

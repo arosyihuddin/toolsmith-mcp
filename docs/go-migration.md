@@ -1,0 +1,259 @@
+# Go migration plan
+
+Status: **Fase 0 sedang dikerjakan**. Dokumen ini adalah rencana migrasi bertahap untuk
+repository `toolsmith-mcp`; bukan pernyataan bahwa seluruh backend TypeScript sudah
+digantikan Go.
+
+## Tujuan dan batas migrasi
+
+- Mengganti runtime backend Toolsmith dari Bun/TypeScript ke Go secara bertahap.
+- Mempertahankan kontrak MCP, HTTP API, konfigurasi, data pengguna, permission,
+  approval, dan lifecycle resource.
+- Tetap menggunakan `src/ui/` sebagai internal SvelteKit SPA. Ini **bukan**
+  repository frontend Toolsmith Console terpisah (`toolsmith-console`).
+- Menghindari dua runtime permanen setelah cutover: TypeScript tetap menjadi
+  baseline pembanding selama migrasi, lalu dipensiunkan setelah parity dan rollback
+  tervalidasi.
+- Tidak mengubah database produksi, deployment, service aktif, atau data pengguna
+  hanya untuk menyelesaikan fase implementasi.
+
+## Struktur dan build saat ini
+
+Backend lama berada di `src/`, dengan domain di `src/modules/`, infrastruktur
+control-plane di `src/control-plane/`, serta composition root di `src/app.ts`
+dan `src/index.ts`.
+
+Internal UI berada di `src/ui/` dan dibangun oleh Vite + SvelteKit
+`@sveltejs/adapter-static`. Konfigurasi sekarang menulis halaman dan asset ke
+`dist/ui/`, dengan fallback bernama `200.html`. Jangan mengubah nama fallback
+tanpa memperbarui handler Go dan menguji hasil build nyata.
+
+Perintah build yang ada tetap dipertahankan:
+
+- `bun run build:ui` — hanya membangun UI ke `dist/ui/`.
+- `bun run build` / `make build` — build server Bun/TypeScript yang sekarang,
+  termasuk UI dan salinan migration SQL ke `dist/migrations/`.
+
+Perintah tambahan untuk migrasi:
+
+- `make build-ui` — alias eksplisit untuk build internal SPA.
+- `make build-go` — menjalankan `scripts/build-go.sh`, menghasilkan
+  `dist/toolsmith-go` dari module `backend-go/`.
+- `make build-migration` — menjalankan build UI lalu build Go.
+- `GO=/path/to/go make build-go` — memilih binary Go tertentu.
+
+Target Go sengaja tidak dimasukkan ke target `build` lama agar workflow Bun yang
+ada tetap dapat dijalankan di mesin yang belum memasang Go. Semua output berada
+di `dist/` yang sudah di-ignore Git.
+
+## Rencana fase 0–4
+
+### Fase 0 — fondasi server dan build
+
+**Tujuan:** menyiapkan kerangka Go yang dapat dikembangkan dan dibangun berdampingan
+dengan runtime lama, tanpa cutover.
+
+Checklist:
+
+- [x] Buat module `backend-go/go.mod` tanpa dependency eksternal untuk fondasi.
+- [x] Buat entrypoint HTTP server standard library dan graceful shutdown.
+- [x] Tambahkan `GET /health`.
+- [x] Sajikan static file dari `dist/ui/`.
+- [x] SPA fallback memprioritaskan `index.html`, dengan kompatibilitas `200.html`
+      untuk output adapter-static saat ini.
+- [x] Tambahkan unit test health, static asset, dan fallback SPA.
+- [x] Tambahkan target Makefile untuk build UI, build Go, dan build keduanya.
+- [x] Tambahkan script build Go yang tidak mengubah build TypeScript lama.
+- [x] Dokumentasikan peta modul, fase, risiko, dan checklist migrasi.
+- [ ] Jalankan `gofmt` dan `go test ./...` setelah Go tersedia.
+- [x] Jalankan `make build-ui` dan periksa output UI hasil build (`dist/ui/200.html` dan asset tersedia).
+- [ ] Jalankan `make build-go` dan smoke test binary Go.
+- [ ] Uji HTTP health, asset, dan route SPA memakai hasil build aktual.
+
+**Kriteria selesai:** UI dan Go backend dapat dibangun terpisah; binary Go dapat
+menyajikan UI yang dihasilkan build; semua test Go lulus. Fase ini tidak mengganti
+entrypoint produksi.
+
+### Fase 1 — MCP JSON-RPC dan tool inti
+
+**Tujuan:** implementasi protokol MCP/JSON-RPC 2.0 di Go, lalu port capability inti
+sebagai jalur vertikal pertama.
+
+Checklist:
+
+- [ ] Implementasikan framing/transport MCP STDIO dan HTTP sesuai kontrak yang
+      dipakai klien; dukung JSON-RPC 2.0 request, notification, response, error,
+      initialize, ping, tools/list, dan tools/call.
+- [ ] Definisikan representasi schema tool dan validasi input terpusat
+      (`ToolField`); jangan menyebar validasi per transport.
+- [ ] Port empat tool inti: `read`, `write`, `bash`, dan `fs_find`.
+- [ ] Terapkan filesystem confinement dengan primitive Linux `openat2` bila
+      tersedia, serta perilaku fallback yang eksplisit dan aman.
+- [ ] Pertahankan permission, exposure, approval, dan logging sebagai enforcement
+      server-side; jangan biarkan tool handler melewatinya.
+- [ ] Tambahkan regression tests untuk path traversal, symlink, race, permission,
+      schema, dan error JSON-RPC.
+- [ ] Bandingkan respons dan perilaku tool inti dengan implementasi TypeScript.
+
+**Kriteria selesai:** klien MCP dapat initialize dan menjalankan tool inti melalui
+Go; jalur yang ditolak oleh policy lama tetap ditolak.
+
+### Fase 2 — persistence, control-plane, dan Brain events
+
+**Tujuan:** port state dan API yang membutuhkan persistence tanpa kehilangan atau
+merusak data yang sudah ada.
+
+Checklist:
+
+- [ ] Port akses SQLite ke Go; rencana driver awal adalah
+      `modernc.org/sqlite` (pure Go), dengan FTS5 diverifikasi pada build/runtime.
+- [ ] Port schema, migration runner, transaksi, locking, dan query control-plane.
+- [ ] Pertahankan kompatibilitas file database, nama tabel/kolom, migration version,
+      indeks, dan data terenkripsi.
+- [ ] Port tool catalog, exposure, permission, custom rules, approval state, dan
+      call logs.
+- [ ] Port API project/skills/credentials/upstream yang bergantung pada database.
+- [ ] Port Brain journal, hub/replica, dan SSE endpoints `/api/events` serta
+      `/brain/v1/watch`; jaga event ordering, reconnect, cursor, dan cleanup.
+- [ ] Uji FTS5, concurrency, crash recovery, migration upgrade, dan kompatibilitas
+      data dengan salinan database test.
+- [ ] Rencanakan backup, cutover, dan rollback sebelum database produksi disentuh.
+
+**Kriteria selesai:** Go dapat membaca/menulis database uji yang kompatibel dan
+menyajikan kontrak control-plane/Brain yang lulus regression test.
+
+### Fase 3 — runtime OS, terminal, dan server collectors
+
+**Tujuan:** port lifecycle resource dan capability host dengan ownership serta
+cleanup yang benar.
+
+Checklist:
+
+- [ ] Port process registry, subprocess lifecycle, cancellation, timeout, output
+      limits, dan shutdown.
+- [ ] Port terminal PTY dan WebSocket streaming (rencana dependency PTY:
+      `creack/pty`); validasi backpressure, resize, exit status, dan cleanup.
+- [ ] Port desktop input per OS. Linux mengikuti keputusan satu backend ydotool
+      untuk keyboard dan mouse; jangan menghidupkan kembali dispatcher compositor.
+- [ ] Port screenshot, window/app discovery, dan capability OS dengan batas dukungan
+      platform yang eksplisit.
+- [ ] Port browser integration/proxy dan upstream MCP connection lifecycle sesuai
+      kontrak extension/agent yang sudah ada.
+- [ ] Port tunnel lifecycle, auth/OAuth, credentials vault, encryption, dan
+      permission-sensitive APIs.
+- [ ] Port Server Mode collectors: Docker, systemd, PM2, Nginx, ports, logs, serta
+      resource/system information. Collector tetap on-demand dan mengikuti batas
+      proses, stream, cache, dan output yang ada.
+- [ ] Uji resource cleanup, disconnect, cancellation, platform behavior, serta
+      batas RSS dan jumlah sesi.
+
+**Kriteria selesai:** domain runtime yang dipindahkan memiliki parity dan regression
+coverage, termasuk shutdown serta kegagalan eksternal.
+
+### Fase 4 — CLI, release, instalasi, dan cutover
+
+**Tujuan:** membuat Go binary dapat didistribusikan dan dikelola dengan aman.
+
+Checklist:
+
+- [ ] Port CLI install/update/start/stop/status/logs/uninstall dan konfigurasi.
+- [ ] Implementasikan self-update dengan verifikasi SHA-256 terhadap manifest
+      `SHA256SUMS`; jangan mengeksekusi artefak yang checksum-nya tidak cocok.
+- [ ] Auto-detect service manager yang didukung (systemd user/system dan platform
+      lain bila memang disediakan); jangan mengasumsikan systemd di semua OS.
+- [ ] Tambahkan GitHub Actions cross-compile untuk target OS/arsitektur yang
+      benar-benar didukung.
+- [ ] Paketkan UI static, migration files, license/notice, dan resource pendukung.
+- [ ] Verifikasi reproducibility, checksum, executable permission, upgrade path,
+      data preservation, dan uninstall behavior.
+- [ ] Jalankan parity suite terhadap implementasi TypeScript.
+- [ ] Siapkan rollout bertahap, backup, rollback, dan observability.
+- [ ] Cutover service hanya setelah persetujuan eksplisit; jangan restart production
+      sebagai bagian otomatis dari build/test.
+
+**Kriteria selesai:** release Go terverifikasi, upgrade/rollback terdokumentasi,
+dan cutover dilakukan secara eksplisit setelah semua gate terpenuhi.
+
+## Pemetaan modul TypeScript ke Go
+
+Pemetaan ini adalah target penempatan tanggung jawab, bukan instruksi untuk
+memindahkan semua file satu per satu. Pertahankan batas domain dan hindari membuat
+abstraksi kosong.
+
+| TypeScript saat ini | Tujuan Go yang disarankan | Fase |
+|---|---|---:|
+| `src/index.ts`, `src/app.ts` | `cmd/toolsmith`, `internal/app`, `internal/lifecycle` | 0–1 |
+| `src/app/http.ts`, `src/app/http-session-manager.ts` | `internal/transport/http`, session manager | 1–2 |
+| `src/modules/mcp/**` | `internal/mcp`, `internal/transport/stdio`, `internal/transport/http` | 1 |
+| `src/modules/mcp/tools/core.ts`, `filesystem.ts`, `root.ts` | `internal/tools` + `internal/filesystem` | 1 |
+| `src/modules/mcp/tools/**` (browser, computer, projects, skills, system, tunnels, upstream) | `internal/tools` adapters per domain | 1–3 |
+| `src/control-plane/tools/**` | `internal/controlplane/tools` (catalog, exposure, permissions, rules) | 1–2 |
+| `src/control-plane/db/**` | `internal/storage/sqlite`, migrations, query packages | 2 |
+| `src/control-plane/logs/**` | `internal/controlplane/logs` | 2 |
+| `src/control-plane/workspace/**` | `internal/workspace` | 1–3 |
+| `src/modules/auth/**` | `internal/auth` | 2–3 |
+| `src/modules/dashboard/**` | `internal/httpapi/dashboard` + domain use cases | 2–3 |
+| `src/modules/approval/**` | `internal/approval` | 1–2 |
+| `src/modules/terminal/**` | `internal/terminal` (PTY/WebSocket) | 3 |
+| `src/modules/process/**` | `internal/process` | 3 |
+| `src/modules/tunnels/**` | `internal/tunnels` | 3 |
+| `src/modules/computer/**` | `internal/computer` dengan backend per OS | 3 |
+| `src/modules/filesystem/**`, `src/lib/secure-filesystem.ts` | `internal/filesystem` | 1 |
+| `src/modules/system/**`, `src/modules/server/**` | `internal/system`, `internal/servercollectors` | 3 |
+| `src/modules/brain/**` | `internal/brain` (hub, journal, replica, SSE) | 2 |
+| `src/modules/browser/**`, `src/modules/brave/**` | `internal/browser`, `internal/integrations/brave` | 3 |
+| `src/modules/credentials/**`, `src/lib/encryption-key.ts` | `internal/credentials`, `internal/crypto` | 2–3 |
+| `src/modules/projects/**` | `internal/projects` | 2 |
+| `src/modules/skills/**` | `internal/skills` | 2 |
+| `src/modules/mcp/upstream/**` | `internal/upstreammcp` | 3 |
+| `src/lib/config.ts`, `config-migrate.ts` | `internal/config` | 2–4 |
+| `src/lib/logger.ts`, `working-directory.ts`, `workspace-path.ts`, `command-scope.ts` | `internal/logging`, `internal/paths`, `internal/commandscope` | 1–3 |
+| `src/cli.ts` | `cmd/toolsmith` subcommands / `internal/cli` | 4 |
+| `src/ui/**` | Tetap SvelteKit static assets di `dist/ui/`; Go hanya menyajikannya | 0 |
+
+## Risiko dan mitigasi
+
+| Risiko | Dampak | Mitigasi / gate |
+|---|---|---|
+| Perbedaan kontrak MCP/JSON-RPC | Klien gagal initialize atau tool result berubah | Golden tests, protocol conformance, uji klien nyata |
+| Permission/approval terlewati saat port | Eksekusi tool tanpa izin | Satu enforcement boundary; test allow/deny untuk setiap tool |
+| Path traversal, symlink, TOCTOU | Akses file di luar workspace | openat2, descriptor-relative operations, race/security tests |
+| SQLite driver/FTS5 tidak kompatibel | Search atau database gagal | Verifikasi FTS5, migration tests, backup dan fixture database |
+| Enkripsi atau format config berubah | Data/secret lama tidak dapat dibaca | Port format secara byte-compatible; fixture lama; jangan rotasi key |
+| HTTP/SSE/WebSocket lifecycle berbeda | Session bocor, reconnect hilang, stream macet | Cancellation, backpressure, disconnect dan shutdown tests |
+| Perilaku OS tidak seragam | Fitur bekerja hanya di Linux atau berbeda antar platform | Build tags/adaptor OS dan matriks test per platform |
+| Integrasi extension/upstream berubah | Browser dan MCP eksternal terputus | Pertahankan wire protocol, auth, reconnect, dan compatibility tests |
+| Binary Go dan packaging resource | File UI/migration/license hilang dari release | Artifact manifest, checksum, clean install dan upgrade tests |
+| Dua runtime selama migrasi | Port/API/data memiliki dua sumber kebenaran | Fase berdampingan hanya untuk parity; tentukan satu writer dan cutover gate |
+| Migrasi produksi terlalu dini | Downtime atau kehilangan data | Backup, rollback rehearsal, persetujuan eksplisit sebelum cutover |
+
+## Aturan validasi
+
+Jalankan pemeriksaan sesuai fase dan laporkan pemeriksaan yang tidak dapat dilakukan;
+jangan menyebut validasi lengkap jika toolchain tidak tersedia.
+
+```sh
+# Existing TypeScript baseline
+bun run typecheck
+bun test
+bun run build
+
+# Go backend
+cd backend-go
+gofmt -w ./cmd ./internal
+go test ./...
+go vet ./...
+
+# Build artifacts from repository root
+make build-ui
+make build-go
+make build-migration
+
+# Final repository hygiene
+git diff --check
+git status --short
+```
+
+Build/test tidak boleh mengubah database pengguna, menginstal atau restart service,
+menyentuh production, melakukan commit, atau push. Cutover dan migrasi data produksi
+memerlukan persetujuan terpisah.

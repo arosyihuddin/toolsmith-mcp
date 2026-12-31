@@ -1,0 +1,103 @@
+package httpserver
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type healthResponse struct {
+	Status string `json:"status"`
+}
+
+// NewHandler creates the Phase 0 HTTP handler. uiDir is resolved relative to
+// the process working directory, matching the existing Toolsmith deployment.
+func NewHandler(uiDir string) http.Handler {
+	files := newStaticHandler(uiDir)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", health)
+	mux.Handle("/", files)
+
+	return mux
+}
+
+func health(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+
+	_ = json.NewEncoder(w).Encode(healthResponse{Status: "ok"})
+}
+
+type staticHandler struct {
+	root       string
+	fileServer http.Handler
+	fallback   string
+}
+
+func newStaticHandler(uiDir string) *staticHandler {
+	root, err := filepath.Abs(uiDir)
+	if err != nil {
+		root = filepath.Clean(uiDir)
+	}
+
+	fallback := ""
+	for _, name := range []string{"index.html", "200.html"} {
+		candidate := filepath.Join(root, name)
+		if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() {
+			fallback = candidate
+			break
+		}
+	}
+
+	return &staticHandler{
+		root:       root,
+		fileServer: http.FileServer(http.Dir(root)),
+		fallback:   fallback,
+	}
+}
+
+func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	requestPath := filepath.Clean(filepath.FromSlash(strings.TrimPrefix(r.URL.Path, "/")))
+	isRoot := requestPath == "." || requestPath == string(filepath.Separator)
+	if isRoot {
+		requestPath = "index.html"
+	}
+
+	// Only serve files contained by the configured UI root. The file server
+	// handles URL decoding and normal static-file response semantics.
+	if requestPath != ".." && !strings.HasPrefix(requestPath, ".."+string(filepath.Separator)) {
+		candidate := filepath.Join(h.root, requestPath)
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			h.fileServer.ServeHTTP(w, r)
+			return
+		}
+	}
+
+	// Missing paths that look like assets should remain 404s, not HTML.
+	// The root path is the exception: it should use the SPA entry point.
+	if (filepath.Ext(requestPath) != "" && !isRoot) || h.fallback == "" {
+		http.NotFound(w, r)
+		return
+	}
+
+	http.ServeFile(w, r, h.fallback)
+}

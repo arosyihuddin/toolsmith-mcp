@@ -1,6 +1,7 @@
 BUN ?= bun
+GO ?= go
 
-.PHONY: help cli install update start stop restart status logs uninstall purge test typecheck build
+.PHONY: help cli install update start stop restart status logs uninstall purge test typecheck build build-ui build-go build-migration
 
 help:
 	@echo "Toolsmith"
@@ -15,9 +16,12 @@ help:
 	@echo "  make uninstall  Remove app, preserve user data"
 	@echo "  make purge      Remove app and all ~/.toolsmith data"
 	@echo ""
-	@echo "  make test       Run tests"
-	@echo "  make typecheck  Run TypeScript typecheck"
-	@echo "  make build      Build the MCP server"
+	@echo "  make test            Run tests"
+	@echo "  make typecheck       Run TypeScript typecheck"
+	@echo "  make build           Build the existing Bun/TypeScript server"
+	@echo "  make build-ui        Build the internal SvelteKit SPA to dist/ui"
+	@echo "  make build-go        Build the Go backend to dist/toolsmith-go"
+	@echo "  make build-migration Build the SPA and Go backend"
 
 cli:
 	$(BUN) run src/cli.ts
@@ -57,3 +61,11 @@ typecheck:
 
 build:
 	$(BUN) run build
+
+build-ui:
+	$(BUN) run build:ui
+
+build-go:
+	GO="$(GO)" ./scripts/build-go.sh
+
+build-migration: build-ui build-go

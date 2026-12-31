@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/oauthresource"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
@@ -283,47 +283,9 @@ func (m *Manager) authorized(token string, socket Socket) bool {
 	return false
 }
 func oauthResource(request *http.Request) string {
-	forwardedHost := strings.TrimSpace(strings.Split(request.Header.Get("X-Forwarded-Host"), ",")[0])
-	host := forwardedHost
-	if host == "" {
-		host = strings.TrimSpace(request.Host)
-	}
-	forwardedProto := strings.ToLower(strings.TrimSpace(strings.Split(request.Header.Get("X-Forwarded-Proto"), ",")[0]))
-	if forwardedProto == "" {
-		if raw := request.Header.Get("CF-Visitor"); raw != "" {
-			var v struct {
-				Scheme string `json:"scheme"`
-			}
-			if json.Unmarshal([]byte(raw), &v) == nil {
-				forwardedProto = strings.ToLower(v.Scheme)
-			}
-		}
-	}
-	origin := ""
-	if forwardedProto == "https" && host != "" {
-		origin = "https://" + host
-	} else if request.TLS != nil && host != "" {
-		origin = "https://" + host
-	} else if forwardedHost == "" && request.Header.Get("X-Forwarded-Proto") == "" && request.Header.Get("CF-Visitor") == "" && host != "" && (host == "localhost" || strings.HasPrefix(host, "localhost:") || host == "127.0.0.1" || strings.HasPrefix(host, "127.0.0.1:") || strings.HasPrefix(host, "[::1]")) {
-		origin = "http://" + host
-	} else {
-		fallback := strings.TrimSpace(os.Getenv("MCP_PUBLIC_URL"))
-		parsed, err := url.Parse(fallback)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Path != "" && parsed.Path != "/" || parsed.RawQuery != "" || parsed.Fragment != "" {
-			return ""
-		}
-		origin = parsed.Scheme + "://" + parsed.Host
-	}
-	parsed, err := url.Parse(origin)
-	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Path != "" {
-		return ""
-	}
-	path := os.Getenv("MCP_HTTP_PATH")
-	if path == "" || !strings.HasPrefix(path, "/") {
-		path = "/mcp"
-	}
-	return strings.TrimRight(origin, "/") + path
+	return oauthresource.Resolve(request, os.Getenv("MCP_PUBLIC_URL"), os.Getenv("MCP_HTTP_PATH"))
 }
+
 func (m *Manager) rejectAuth(socket Socket, message string) {
 	m.send(socket, map[string]any{"type": "auth_error", "error": message})
 	_ = socket.Close(1008, "Authentication failed")

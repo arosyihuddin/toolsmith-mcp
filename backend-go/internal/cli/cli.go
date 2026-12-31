@@ -103,7 +103,19 @@ func (a *App) configDir() string  { return filepath.Join(a.root(), "config") }
 func (a *App) configFile() string { return filepath.Join(a.configDir(), "config.yml") }
 func (a *App) unitDir() string    { return filepath.Join(a.home(), ".config", "systemd", "user") }
 func (a *App) userBinDir() string { return filepath.Join(a.home(), ".local", "bin") }
-func (a *App) binaryPath() string { return filepath.Join(a.binDir(), binaryName+"-go") }
+func (a *App) binaryFileName() string {
+	if a.opts.GOOS == "windows" {
+		return binaryName + ".exe"
+	}
+	return binaryName
+}
+func (a *App) installedBinaryName() string {
+	if a.opts.GOOS == "windows" {
+		return binaryName + "-go.exe"
+	}
+	return binaryName + "-go"
+}
+func (a *App) binaryPath() string { return filepath.Join(a.binDir(), a.installedBinaryName()) }
 func (a *App) unitPath() string   { return filepath.Join(a.unitDir(), serviceName) }
 
 func (a *App) Run(ctx context.Context, args []string) error {
@@ -129,15 +141,15 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	case "rollback":
 		return a.rollback()
 	case "start":
-		return a.systemctl("start", serviceName)
+		return a.serviceCommand("start")
 	case "stop":
-		return a.systemctl("stop", serviceName)
+		return a.serviceCommand("stop")
 	case "restart":
-		return a.systemctl("restart", serviceName)
+		return a.serviceCommand("restart")
 	case "status":
 		return a.status()
 	case "logs":
-		return a.runCommand("journalctl", "--user", "-u", serviceName, "-f")
+		return a.serviceCommand("logs")
 	case "uninstall":
 		purge := len(args) > 1 && args[1] == "--purge"
 		return a.uninstall(purge)
@@ -170,15 +182,28 @@ func (a *App) status() error {
 	if info, err := a.readInstalledRelease(); err == nil {
 		fmt.Fprintf(a.opts.Stdout, "Toolsmith %s (%s)\nCommit: %s\n", info.Version, info.Ref, info.Commit)
 	}
+	if a.opts.GOOS != "linux" {
+		fmt.Fprintln(a.opts.Stdout, "Installed; no background service is configured on this OS. Run the Toolsmith binary manually.")
+		return nil
+	}
 	return a.systemctl("status", serviceName)
 }
 
-func (a *App) install(ctx context.Context) error {
+func (a *App) serviceCommand(command string) error {
 	if a.opts.GOOS != "linux" {
-		return fmt.Errorf("systemd user installation is supported on Linux only (got %s)", a.opts.GOOS)
+		return fmt.Errorf("background service commands are supported on Linux only (got %s); run %q manually", a.opts.GOOS, a.binaryPath())
 	}
-	if err := a.ensureUserManager(); err != nil {
-		return err
+	if command == "logs" {
+		return a.runCommand("journalctl", "--user", "-u", serviceName, "-f")
+	}
+	return a.systemctl(command, serviceName)
+}
+
+func (a *App) install(ctx context.Context) error {
+	if a.opts.GOOS == "linux" {
+		if err := a.ensureUserManager(); err != nil {
+			return err
+		}
 	}
 	if _, err := os.Stat(a.binaryPath()); err == nil {
 		return errors.New("Toolsmith is already installed; use: toolsmith update")
@@ -197,28 +222,32 @@ func (a *App) install(ctx context.Context) error {
 	if err := a.configureUserPath(); err != nil {
 		return err
 	}
-	if err := a.writeUnit(); err != nil {
-		return err
-	}
-	if err := a.systemctl("daemon-reload"); err != nil {
-		return err
-	}
-	if err := a.systemctl("enable", serviceName); err != nil {
-		return err
-	}
-	if err := a.systemctl("start", serviceName); err != nil {
-		return err
+	if a.opts.GOOS == "linux" {
+		if err := a.writeUnit(); err != nil {
+			return err
+		}
+		if err := a.systemctl("daemon-reload"); err != nil {
+			return err
+		}
+		if err := a.systemctl("enable", serviceName); err != nil {
+			return err
+		}
+		if err := a.systemctl("start", serviceName); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(a.opts.Stdout, "Installed Toolsmith %s. Config and data are in %s.\n", info.Version, a.root())
+	if a.opts.GOOS != "linux" {
+		fmt.Fprintf(a.opts.Stdout, "No service manager was installed; start it with %q.\n", a.binaryPath())
+	}
 	return nil
 }
 
 func (a *App) installBundle(directory string) error {
-	if a.opts.GOOS != "linux" {
-		return fmt.Errorf("systemd user installation is supported on Linux only (got %s)", a.opts.GOOS)
-	}
-	if err := a.ensureUserManager(); err != nil {
-		return err
+	if a.opts.GOOS == "linux" {
+		if err := a.ensureUserManager(); err != nil {
+			return err
+		}
 	}
 	if _, err := os.Stat(a.binaryPath()); err == nil {
 		return errors.New("Toolsmith is already installed; use: toolsmith update")
@@ -238,7 +267,7 @@ func (a *App) installBundle(directory string) error {
 	if !validTag(info.Ref) || info.Version != strings.TrimPrefix(info.Ref, "v") || strings.TrimSpace(info.Commit) == "" {
 		return errors.New("bundle release metadata is invalid")
 	}
-	if _, err := os.Stat(filepath.Join(stage, binaryName)); err != nil {
+	if _, err := os.Stat(filepath.Join(stage, a.binaryFileName())); err != nil {
 		return errors.New("bundle binary is missing")
 	}
 	if _, err := os.Stat(filepath.Join(stage, "ui")); err != nil {
@@ -253,31 +282,35 @@ func (a *App) installBundle(directory string) error {
 	if err := a.configureUserPath(); err != nil {
 		return err
 	}
-	if err := a.writeUnit(); err != nil {
-		return err
-	}
-	if err := a.systemctl("daemon-reload"); err != nil {
-		return err
-	}
-	if err := a.systemctl("enable", serviceName); err != nil {
-		return err
-	}
-	if err := a.systemctl("start", serviceName); err != nil {
-		return err
+	if a.opts.GOOS == "linux" {
+		if err := a.writeUnit(); err != nil {
+			return err
+		}
+		if err := a.systemctl("daemon-reload"); err != nil {
+			return err
+		}
+		if err := a.systemctl("enable", serviceName); err != nil {
+			return err
+		}
+		if err := a.systemctl("start", serviceName); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(a.opts.Stdout, "Installed Toolsmith %s from verified local bundle.\n", info.Version)
+	if a.opts.GOOS != "linux" {
+		fmt.Fprintf(a.opts.Stdout, "No service manager was installed; start it with %q.\n", a.binaryPath())
+	}
 	return nil
 }
 
 func (a *App) update(ctx context.Context) error {
-	if a.opts.GOOS != "linux" {
-		return fmt.Errorf("systemd user update is supported on Linux only (got %s)", a.opts.GOOS)
-	}
 	if _, err := os.Stat(a.binaryPath()); err != nil {
 		return errors.New("Toolsmith is not installed; run: toolsmith install")
 	}
-	if err := a.ensureUserManager(); err != nil {
-		return err
+	if a.opts.GOOS == "linux" {
+		if err := a.ensureUserManager(); err != nil {
+			return err
+		}
 	}
 	stage, info, err := a.downloadRelease(ctx)
 	if err != nil {
@@ -287,18 +320,29 @@ func (a *App) update(ctx context.Context) error {
 	if err := a.installStage(stage, info, true); err != nil {
 		return err
 	}
-	if err := a.systemctl("daemon-reload"); err != nil {
-		return err
+	if a.opts.GOOS == "linux" {
+		if err := a.systemctl("daemon-reload"); err != nil {
+			return err
+		}
+		if err := a.systemctl("restart", serviceName); err != nil {
+			return err
+		}
+		fmt.Fprintf(a.opts.Stdout, "Updated Toolsmith to %s and restarted %s. Existing config and data were preserved.\n", info.Version, serviceName)
+	} else {
+		fmt.Fprintf(a.opts.Stdout, "Updated Toolsmith to %s. Existing config and data were preserved; restart the manually running process to load the update.\n", info.Version)
 	}
-	if err := a.systemctl("restart", serviceName); err != nil {
-		return err
-	}
-	fmt.Fprintf(a.opts.Stdout, "Updated Toolsmith to %s and restarted %s. Existing config and data were preserved.\n", info.Version, serviceName)
 	return nil
 }
 
 func (a *App) ensureDirectories() error {
-	for _, dir := range []string{a.root(), a.appDir(), a.binDir(), a.dataDir(), a.configDir(), a.unitDir(), a.userBinDir()} {
+	dirs := []string{a.root(), a.appDir(), a.binDir(), a.dataDir(), a.configDir()}
+	if a.opts.GOOS == "linux" {
+		dirs = append(dirs, a.unitDir())
+	}
+	if a.opts.GOOS != "windows" {
+		dirs = append(dirs, a.userBinDir())
+	}
+	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create %s: %w", dir, err)
 		}
@@ -325,7 +369,13 @@ func (a *App) ensureConfig() error {
 }
 
 func (a *App) configureUserPath() error {
+	if a.opts.GOOS == "windows" {
+		return nil
+	}
 	shell := filepath.Base(os.Getenv("SHELL"))
+	if a.opts.GOOS == "darwin" && shell == "." {
+		shell = "zsh"
+	}
 	var path, entry string
 	switch shell {
 	case "bash":
@@ -446,7 +496,7 @@ func (a *App) downloadRelease(ctx context.Context) (string, releaseInfo, error) 
 	if info.Version != version || info.Ref != rel.TagName || strings.TrimSpace(info.Commit) == "" {
 		return cleanup(errors.New("release.json does not match GitHub release tag or has no commit"))
 	}
-	if st, err := os.Stat(filepath.Join(payload, binaryName)); err != nil || !st.Mode().IsRegular() {
+	if st, err := os.Stat(filepath.Join(payload, a.binaryFileName())); err != nil || !st.Mode().IsRegular() {
 		return cleanup(errors.New("release archive does not contain the toolsmith binary"))
 	}
 	if st, err := os.Stat(filepath.Join(payload, "ui")); err != nil || !st.IsDir() {
@@ -494,7 +544,7 @@ func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) er
 	if err := a.ensureDirectories(); err != nil {
 		return err
 	}
-	newBinary := filepath.Join(stage, binaryName)
+	newBinary := filepath.Join(stage, a.binaryFileName())
 	if err := os.Chmod(newBinary, 0o755); err != nil {
 		return err
 	}
@@ -540,6 +590,10 @@ func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) er
 			}
 		}
 	}
+	if a.opts.GOOS == "windows" {
+		launcher := "@echo off\r\n\"%~dp0toolsmith-go.exe\" %*\r\n"
+		return writeAtomic(filepath.Join(a.binDir(), "toolsmith.cmd"), []byte(launcher), 0o600)
+	}
 	launcher := "#!/bin/sh\nexec \"$HOME/.toolsmith/bin/toolsmith-go\" \"$@\"\n"
 	if err := writeAtomic(filepath.Join(a.binDir(), "toolsmith"), []byte(launcher), 0o755); err != nil {
 		return err
@@ -557,8 +611,10 @@ func (a *App) rollback() error {
 	if _, err := os.Stat(previous); err != nil {
 		return errors.New("no previous binary is available for rollback")
 	}
-	if err := a.systemctl("stop", serviceName); err != nil {
-		return err
+	if a.opts.GOOS == "linux" {
+		if err := a.systemctl("stop", serviceName); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(a.binaryPath(), a.binaryPath()+".failed"); err != nil {
 		return err
@@ -583,21 +639,26 @@ func (a *App) rollback() error {
 	}
 	_ = os.Remove(a.binaryPath() + ".failed")
 	_ = os.RemoveAll(filepath.Join(a.appDir(), "ui.failed"))
-	if err := a.systemctl("start", serviceName); err != nil {
-		return err
+	if a.opts.GOOS == "linux" {
+		if err := a.systemctl("start", serviceName); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintln(a.opts.Stdout, "Rolled back to the previous Toolsmith binary and UI.")
 	return nil
 }
 
 func (a *App) uninstall(purge bool) error {
-	if a.opts.GOOS != "linux" {
-		return errors.New("uninstall is supported on Linux with systemd user services only")
+	if a.opts.GOOS == "linux" {
+		_ = a.systemctl("disable", "--now", serviceName)
+		_ = os.Remove(a.unitPath())
+		_ = a.systemctl("daemon-reload")
 	}
-	_ = a.systemctl("disable", "--now", serviceName)
-	_ = os.Remove(a.unitPath())
-	_ = a.systemctl("daemon-reload")
-	_ = os.Remove(filepath.Join(a.userBinDir(), "toolsmith"))
+	if a.opts.GOOS == "windows" {
+		_ = os.Remove(filepath.Join(a.binDir(), "toolsmith.cmd"))
+	} else {
+		_ = os.Remove(filepath.Join(a.userBinDir(), "toolsmith"))
+	}
 	if purge {
 		if err := os.RemoveAll(a.root()); err != nil {
 			return err
@@ -841,6 +902,11 @@ func copyFileAtomic(destination, source string, mode os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return os.Rename(name, destination)
 }

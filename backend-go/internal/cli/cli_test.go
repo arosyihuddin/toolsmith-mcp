@@ -155,10 +155,10 @@ func TestUpdateRejectsChecksumBeforeReplacingBinary(t *testing.T) {
 
 func TestLoadConfigAndApplyConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
-	if err := os.WriteFile(path, []byte("server:\n  host: 127.0.0.2\n  port: 48766\n  path: /mcp-go\nsecurity:\n  api_token: token-from-config\n  encryption_key: encryption-key-32-bytes-long-xxxx\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  host: 127.0.0.2\n  port: 48766\n  path: /mcp-go\noauth:\n  public_url: https://toolsmith.example\nsecurity:\n  api_token: token-from-config\n  encryption_key: encryption-key-32-bytes-long-xxxx\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"MCP_HTTP_HOST", "MCP_HTTP_PORT", "MCP_HTTP_PATH", "TOOLSMITH_API_TOKEN", "TOOLSMITH_ENCRYPTION_KEY"} {
+	for _, key := range []string{"MCP_HTTP_HOST", "MCP_HTTP_PORT", "MCP_HTTP_PATH", "MCP_PUBLIC_URL", "TOOLSMITH_API_TOKEN", "TOOLSMITH_ENCRYPTION_KEY"} {
 		old, existed := os.LookupEnv(key)
 		_ = os.Unsetenv(key)
 		t.Cleanup(func() {
@@ -173,7 +173,7 @@ func TestLoadConfigAndApplyConfig(t *testing.T) {
 	if err := ApplyConfig(path); err != nil {
 		t.Fatal(err)
 	}
-	for key, want := range map[string]string{"MCP_HTTP_HOST": "0.0.0.0", "MCP_HTTP_PORT": "48766", "MCP_HTTP_PATH": "/mcp-go", "TOOLSMITH_API_TOKEN": "token-from-config"} {
+	for key, want := range map[string]string{"MCP_HTTP_HOST": "0.0.0.0", "MCP_HTTP_PORT": "48766", "MCP_HTTP_PATH": "/mcp-go", "MCP_PUBLIC_URL": "https://toolsmith.example", "TOOLSMITH_API_TOKEN": "token-from-config"} {
 		if got := os.Getenv(key); got != want {
 			t.Errorf("%s=%q, want %q", key, got, want)
 		}
@@ -281,6 +281,83 @@ func testReleaseApp(t *testing.T, payload testPayload, badChecksum bool) (*App, 
 	app.opts.APIURL = server.URL + "/release"
 	app.opts.HTTPClient = server.Client()
 	return app, server, home, root
+}
+
+func TestInstallBundleWindowsDoesNotRequireSystemd(t *testing.T) {
+	bundle := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bundle, "toolsmith.exe"), []byte("windows-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "ui"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "ui", "index.html"), []byte("windows-ui"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	metadata := `{"version":"0.13.7","commit":"abcdef123456","ref":"v0.13.7"}`
+	if err := os.WriteFile(filepath.Join(bundle, "release.json"), []byte(metadata), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "windows", GOARCH: "amd64"})
+	if err := app.installBundle(bundle); err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(app.binaryPath())
+	if err != nil || string(binary) != "windows-binary" {
+		t.Fatalf("binary=%q err=%v", binary, err)
+	}
+	launcher, err := os.ReadFile(filepath.Join(app.binDir(), "toolsmith.cmd"))
+	if err != nil || !strings.Contains(string(launcher), "toolsmith-go.exe") {
+		t.Fatalf("launcher=%q err=%v", launcher, err)
+	}
+	if _, err := os.Stat(app.unitPath()); !os.IsNotExist(err) {
+		t.Fatalf("Windows installer created a systemd unit: %v", err)
+	}
+	if err := app.status(); err != nil {
+		t.Fatalf("status should not call systemd: %v", err)
+	}
+	if err := app.uninstall(false); err != nil {
+		t.Fatalf("uninstall should not call systemd: %v", err)
+	}
+	if _, err := os.Stat(app.configFile()); err != nil {
+		t.Fatalf("config should be preserved: %v", err)
+	}
+}
+
+func TestInstallBundleDarwinDoesNotRequireSystemd(t *testing.T) {
+	bundle := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bundle, "toolsmith"), []byte("darwin-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "ui"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "ui", "index.html"), []byte("darwin-ui"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	metadata := `{"version":"0.13.7","commit":"abcdef123456","ref":"v0.13.7"}`
+	if err := os.WriteFile(filepath.Join(bundle, "release.json"), []byte(metadata), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	t.Setenv("SHELL", "/bin/zsh")
+	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "darwin", GOARCH: "arm64"})
+	if err := app.installBundle(bundle); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(app.binaryPath()); err != nil {
+		t.Fatalf("binary missing: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".local", "bin", "toolsmith")); err != nil {
+		t.Fatalf("launcher missing: %v", err)
+	}
+	if _, err := os.Stat(app.unitPath()); !os.IsNotExist(err) {
+		t.Fatalf("macOS installer created a systemd unit: %v", err)
+	}
+	if err := app.serviceCommand("start"); err == nil || !strings.Contains(err.Error(), "Linux only") {
+		t.Fatalf("expected Linux-only service limitation, got %v", err)
+	}
 }
 
 func TestInstallBundleCreatesUserServiceAndLauncher(t *testing.T) {

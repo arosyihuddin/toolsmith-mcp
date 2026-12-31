@@ -11,7 +11,7 @@
 
 - Go 1.26 or later for the backend.
 - Bun 1.4 or later only when building the internal SvelteKit SPA.
-- Linux for the recommended systemd deployment and host integrations.
+- Linux for the recommended systemd deployment and host integrations. Windows/amd64 and macOS/amd64+arm64 are cross-compiled; their installer is manual-process only, and some host integrations are not implemented outside Linux.
 
 Run the backend locally from an isolated development configuration, or use the
 repository's `make dev-go` target only when its configured development port and
@@ -23,6 +23,9 @@ data directory are safe to use. Do not point local tests at production resources
 cd backend-go
 go test ./...
 go vet ./...
+for target in linux/amd64 linux/arm64 android/arm64 windows/amd64 darwin/arm64 darwin/amd64; do
+  GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -o /tmp/toolsmith-${target//\//-} ./cmd/toolsmith
+done
 cd ..
 make build-go
 make build-ui # only when UI source or UI dependencies changed

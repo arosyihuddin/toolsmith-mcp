@@ -11,13 +11,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/oauthresource"
 )
 
 const maxRequestBytes = 1 << 20
@@ -347,57 +347,9 @@ func (s *Server) validOAuthAccessToken(r *http.Request, token string) bool {
 	return false
 }
 
-// oauthResourceURL resolves the externally visible MCP resource URL.
-// Forwarded headers are used only when the local reverse proxy supplies them;
-// an explicit fallback must be a valid HTTPS origin.
+// oauthResourceURL resolves the canonical external MCP resource URL.
 func oauthResourceURL(r *http.Request) string {
-	forwardedHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0])
-	host := forwardedHost
-	if host == "" {
-		host = strings.TrimSpace(r.Host)
-	}
-	forwardedProto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]))
-	if forwardedProto == "" {
-		var visitor struct {
-			Scheme string `json:"scheme"`
-		}
-		if json.Unmarshal([]byte(r.Header.Get("CF-Visitor")), &visitor) == nil {
-			forwardedProto = strings.ToLower(visitor.Scheme)
-		}
-	}
-	origin := ""
-	if forwardedProto == "https" && host != "" {
-		origin = "https://" + host
-	} else if r.TLS != nil && host != "" {
-		origin = "https://" + host
-	} else if forwardedHost == "" && r.Header.Get("X-Forwarded-Proto") == "" && r.Header.Get("CF-Visitor") == "" && host != "" && isLoopbackHost(host) {
-		origin = "http://" + host
-	} else {
-		fallback := strings.TrimSpace(os.Getenv("MCP_PUBLIC_URL"))
-		parsed, err := url.Parse(fallback)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
-			return ""
-		}
-		origin = parsed.Scheme + "://" + parsed.Host
-	}
-	parsed, err := url.Parse(origin)
-	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return ""
-	}
-	path := os.Getenv("MCP_HTTP_PATH")
-	if path == "" || !strings.HasPrefix(path, "/") {
-		path = "/mcp"
-	}
-	return strings.TrimRight(origin, "/") + path
-}
-
-func isLoopbackHost(host string) bool {
-	parsed, err := url.Parse("http://" + host)
-	if err != nil || parsed.User != nil || parsed.Host == "" || parsed.Path != "" {
-		return false
-	}
-	name := strings.Trim(parsed.Hostname(), "[]")
-	return name == "localhost" || name == "127.0.0.1" || name == "::1"
+	return oauthresource.Resolve(r, os.Getenv("MCP_PUBLIC_URL"), os.Getenv("MCP_HTTP_PATH"))
 }
 
 func (s *Server) writeRPC(w http.ResponseWriter, id, result any, err *rpcError) {

@@ -21,9 +21,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/processutil"
 	"github.com/google/uuid"
 )
 
@@ -1674,10 +1674,7 @@ func (h *Handler) stopProcess(r *http.Request) (any, error) {
 	if p["critical"] == true && strings.TrimSpace(b.Confirm) != name {
 		return nil, fmt.Errorf("Ketik %q untuk konfirmasi", name)
 	}
-	sig := syscall.SIGTERM
-	if strings.EqualFold(b.Signal, "KILL") {
-		sig = syscall.SIGKILL
-	}
+	force := strings.EqualFold(b.Signal, "KILL")
 	if uid := p["uid"].(int); uid != os.Getuid() && os.Getuid() != 0 {
 		return nil, fmt.Errorf("Proses milik user lain membutuhkan privilege root")
 	}
@@ -1686,12 +1683,12 @@ func (h *Handler) stopProcess(r *http.Request) (any, error) {
 		return nil, fmt.Errorf("Masih ada aksi lain yang berjalan untuk proses ini")
 	}
 	defer h.endAction(actionKey)
-	if e := syscall.Kill(b.PID, sig); e != nil {
+	if e := processutil.SignalPID(b.PID, force); e != nil {
 		return nil, e
 	}
 	action := "terminate"
 	wait := 3 * time.Second
-	if sig == syscall.SIGKILL {
+	if force {
 		action = "kill"
 		wait = time.Second
 	}

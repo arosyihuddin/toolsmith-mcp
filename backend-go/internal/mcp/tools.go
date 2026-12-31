@@ -12,13 +12,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	browserclient "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/browser"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/processutil"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/securefs"
 )
 
@@ -326,20 +327,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return original, nil
 }
 
-func terminateProcessGroup(pid int) {
-	if pid <= 0 {
-		return
-	}
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-}
+func terminateProcessGroup(pid int) { processutil.TerminateGroup(pid) }
 
 func bashTool(ctx context.Context, config ToolConfig, args map[string]any) (any, error) {
 	if ctx.Err() != nil {
@@ -368,9 +356,13 @@ func bashTool(ctx context.Context, config ToolConfig, args map[string]any) (any,
 	if err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("workdir bukan folder: %s", workdir)
 	}
-	cmd := exec.Command("/bin/sh", "-lc", command)
+	shell, shellArgs := "/bin/sh", []string{"-lc", command}
+	if runtime.GOOS == "windows" {
+		shell, shellArgs = "cmd.exe", []string{"/C", command}
+	}
+	cmd := exec.Command(shell, shellArgs...)
 	cmd.Dir = cwd
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	processutil.ConfigureGroup(cmd)
 	stdout, stderr := &cappedBuffer{limit: 50000}, &cappedBuffer{limit: 20000}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -462,7 +454,7 @@ func findTool(ctx context.Context, config ToolConfig, args map[string]any) (any,
 	defer cancel()
 	results, truncated, err := securefs.Find(searchCtx, target, options)
 	if err != nil {
-		if errors.Is(err, syscall.ENOENT) {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("Path not found: %s", target)
 		}
 		return nil, err

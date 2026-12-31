@@ -58,7 +58,7 @@ toolsmith-mcp/
 | `internal/terminal` | PTY session lifecycle, resize dan WebSocket I/O |
 | `internal/browser` | Extension authentication, command routing dan lifecycle |
 | `internal/servermode` | On-demand host/service collectors |
-| `internal/cli` | Per-user installation, update, rollback dan systemd user service |
+| `internal/cli` | Per-user installation, update and rollback; systemd user service on Linux, manual-process install on Windows/macOS |
 | `src/ui` | Setup, login, OAuth authorization and administration SPA |
 
 ## Security and lifecycle

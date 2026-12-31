@@ -66,13 +66,14 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 	if workspace == "" {
 		workspace, _ = os.Getwd()
 	}
+	token := configuredAPIToken()
 	var policies *controlplane.Manager
 	var db *sql.DB
 	if store != nil {
 		db = store.DB()
 	}
-	browserManager := browserclient.NewManager(os.Getenv("TOOLSMITH_API_TOKEN"), db)
-	terminalManager := terminalclient.NewManager(os.Getenv("TOOLSMITH_API_TOKEN"))
+	browserManager := browserclient.NewManager(token, db)
+	terminalManager := terminalclient.NewManager(token)
 	upstreamManager := coremcp.NewUpstreamManager(db)
 	if store != nil {
 		policies = controlplane.New(store.DB(), bus)
@@ -88,9 +89,9 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 	})
 	if registryErr == nil {
 		if policies != nil {
-			mcpHandler = coremcp.NewServerWithOAuthDB(registry, os.Getenv("TOOLSMITH_API_TOKEN"), db, policies).Handler()
+			mcpHandler = coremcp.NewServerWithOAuthDB(registry, token, db, policies).Handler()
 		} else {
-			mcpHandler = coremcp.NewServerWithOAuthDB(registry, os.Getenv("TOOLSMITH_API_TOKEN"), db).Handler()
+			mcpHandler = coremcp.NewServerWithOAuthDB(registry, token, db).Handler()
 		}
 	}
 	mcpPath := os.Getenv("MCP_HTTP_PATH")
@@ -100,17 +101,26 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health)
+	if store != nil {
+		mux.Handle("/oauth/token", oauthTokenEndpoint(store.DB()))
+		if registryErr == nil {
+			dashboardAPI := newDashboardEndpoint(store, policies, registry, token)
+			mux.Handle("/api/dashboard", dashboardAPI)
+			mux.Handle("/api/projects", dashboardAPI)
+			mux.Handle("/api/logs", dashboardAPI)
+		}
+	}
 	mux.Handle("/browser/ws", browserManager)
 	mux.HandleFunc("/api/terminal/socket", terminalManager.ServeSocket)
 	mux.HandleFunc("/api/terminals", terminalManager.ServeAPI)
 	mux.HandleFunc("/api/terminals/", terminalManager.ServeAPI)
 	mux.Handle(mcpPath, mcpHandler)
 	if store != nil {
-		mux.Handle("/api/server/", servermode.New(store.DB(), os.Getenv("TOOLSMITH_API_TOKEN")))
+		mux.Handle("/api/server/", servermode.New(store.DB(), token))
 	}
 	if store != nil && bus != nil {
 		mux.Handle("/brain/v1/watch", brainwatch.New(store, bus))
-		mux.Handle("/api/events", dashboardevents.New(store, bus, os.Getenv("TOOLSMITH_API_TOKEN"), policies))
+		mux.Handle("/api/events", dashboardevents.New(store, bus, token, policies))
 		known := map[string]string{}
 		fields := map[string]map[string]bool{}
 		for _, tool := range registry.List() {
@@ -120,7 +130,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 				fields[tool.Name][name] = true
 			}
 		}
-		mux.Handle("/api/", controlplane.NewAPI(policies, os.Getenv("TOOLSMITH_API_TOKEN"), known, fields))
+		mux.Handle("/api/", controlplane.NewAPI(policies, token, known, fields))
 	}
 	mux.Handle("/", files)
 	return &ApplicationHandler{handler: mux, browser: browserManager, upstream: upstreamManager, terminal: terminalManager}

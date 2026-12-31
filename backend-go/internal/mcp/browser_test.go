@@ -103,6 +103,44 @@ func TestBrowserCatalogAndDispatchPayload(t *testing.T) {
 		t.Fatal("non-web URL was accepted")
 	}
 }
+func TestBrowserTabNewDispatchesExtensionTabsNew(t *testing.T) {
+	manager := browserclient.NewManager("token", nil)
+	manager.SetTimeouts(time.Second, time.Second)
+	socket := &browserFakeSocket{}
+	manager.Attach(socket, httptest.NewRequest("GET", "http://127.0.0.1/browser/ws", nil))
+	manager.HandleMessage(socket, []byte(`{"type":"auth","token":"token","clientId":"new-tab-client"}`), context.Background())
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: t.TempDir(), Browser: manager})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, callErr := registry.Call(context.Background(), "browser_tab_new", map[string]any{"url": "https://example.com"})
+		done <- callErr
+	}()
+	deadline := time.Now().Add(time.Second)
+	var command map[string]any
+	for time.Now().Before(deadline) {
+		command = socket.last()
+		if command["method"] == "tabs.new" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if command["method"] != "tabs.new" {
+		t.Fatalf("expected tabs.new extension command, got %#v", command)
+	}
+	params, _ := command["params"].(map[string]any)
+	if params["url"] != "https://example.com" {
+		t.Fatalf("tabs.new params=%v", params)
+	}
+	reply, _ := json.Marshal(map[string]any{"type": "result", "id": command["id"], "ok": true, "result": map[string]any{"id": 123}})
+	manager.HandleMessage(socket, reply, context.Background())
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBrowserUploadFileBlocksSecretsAndOutsideWorkspace(t *testing.T) {
 	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "ok.txt"), []byte("safe"), 0o600); err != nil {

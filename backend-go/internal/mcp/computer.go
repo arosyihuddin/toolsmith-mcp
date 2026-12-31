@@ -8,10 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
@@ -86,9 +86,12 @@ func ydotoolSocket() string {
 		}
 		candidates = append(candidates, "/tmp/.ydotool_socket")
 	}
+	if runtime.GOOS != "linux" {
+		return ""
+	}
 	for _, candidate := range candidates {
 		info, err := os.Stat(candidate)
-		if err == nil && info.Mode()&os.ModeSocket != 0 && syscall.Access(candidate, 2) == nil {
+		if err == nil && info.Mode()&os.ModeSocket != 0 && info.Mode().Perm()&0o200 != 0 {
 			return candidate
 		}
 	}

@@ -55,7 +55,7 @@ You stay in charge: every tool can be set to **always allow**, **ask first** or 
 
 ## Quick start
 
-You need a Linux computer with systemd (Ubuntu, Debian, Fedora, Arch and most others), plus `curl`, `git`, and `tar`. You do **not** need root or `sudo`. The released Go binary is self-contained; no language runtime is installed on the target computer.
+The recommended, fully managed installation is on Linux with systemd (Ubuntu, Debian, Fedora, Arch and most others), plus `curl`, `git`, and `tar`. You do **not** need root or `sudo`. The Go release also includes Windows x64 and macOS Intel/Apple Silicon binaries; their CLI can install, update, roll back and uninstall without systemd, but it does not register an always-on service yet. Start the server manually on those platforms. Some host integrations remain Linux-only: native desktop input is not ported to Windows/macOS, secure filesystem operations are currently Linux-only, and interactive PTY terminals are not implemented on Windows.
 
 ### 1. Install
 
@@ -71,7 +71,9 @@ When it finishes, the installer prints three things you need in the next step:
 - a one-time **setup token**;
 - the **MCP endpoint**, usually `http://127.0.0.1:48765/mcp`.
 
-Toolsmith is now running in the background and starts again after a reboot. Everything it stores lives in `~/.toolsmith/` in your home folder.
+On Linux, Toolsmith is now running in the background and starts again after a reboot. Everything it stores lives in `~/.toolsmith/` in your home folder.
+
+**Windows and macOS:** download and extract the matching `windows_amd64` or `darwin_amd64` / `darwin_arm64` release archive from GitHub Releases, then run `toolsmith.exe install` in PowerShell (Windows) or `./toolsmith install` in Terminal (macOS); the CLI downloads and checksum-verifies the latest stable release before installing. The installer preserves config/data and installs the binary plus UI, but does not create a background service. Start `~/.toolsmith/bin/toolsmith-go.exe` (Windows) or `~/.toolsmith/bin/toolsmith-go` (macOS) manually. On Windows, add `~/.toolsmith/bin` to your user PATH yourself if you want a short command name.
 
 > If your shell says `toolsmith: command not found`, open a new terminal, or run the `source ...` line the installer printed. The command lives in `~/.local/bin`.
 
@@ -191,7 +193,7 @@ toolsmith uninstall --purge  # remove the program and everything in ~/.toolsmith
 
 **I forgot my admin password.** Run `toolsmith reset-password` on the computer. Your API token stays the same.
 
-**Does Toolsmith keep running after I log out?** It is a systemd *user* service. To keep it running without being logged in, enable lingering once: `loginctl enable-linger $USER`.
+**Does Toolsmith keep running after I log out?** On Linux it is a systemd *user* service. To keep it running without being logged in, enable lingering once: `loginctl enable-linger $USER`. Windows and macOS currently require a manually running process; automatic service registration is not implemented there.
 
 ---
 
@@ -207,7 +209,7 @@ toolsmith uninstall --purge  # remove the program and everything in ~/.toolsmith
 
 ### Installation details
 
-Toolsmith installs per user. It stores its application, configuration, data, logs and workspace under `~/.toolsmith/` and manages `toolsmith.service` through `systemctl --user`. The generated configuration is `~/.toolsmith/config/config.yml`; the SQLite data lives in `~/.toolsmith/data/`.
+Toolsmith installs per user. It stores its application, configuration, data, logs and workspace under `~/.toolsmith/`. Linux manages `toolsmith.service` through `systemctl --user`; Windows and macOS install the same app/config/data layout without registering a service, so the server must be started manually. The generated configuration is `~/.toolsmith/config/config.yml`; the SQLite data lives in `~/.toolsmith/data/`.
 
 From a clone of this repository you can also install with:
 

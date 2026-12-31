@@ -505,10 +505,13 @@ func callBrowserTool(ctx context.Context, config ToolConfig, m *browserclient.Ma
 		meta, _ := json.MarshalIndent(record, "", "  ")
 		return map[string]any{"content": []any{map[string]any{"type": "text", "text": string(meta)}, map[string]any{"type": "image", "data": data, "mimeType": mimeType}}}, nil
 	}
-	method := map[string]string{"browser_tab_close": "tabs.close", "browser_done": "done", "browser_tab_select": "tabs.select", "browser_navigate": "navigate", "browser_snapshot": "snapshot", "browser_inspect_dom": "inspect", "browser_click": "click", "browser_handle_dialog": "dialog", "browser_downloads": "downloads", "browser_hover": "hover", "browser_drag": "drag", "browser_type": "type", "browser_press_key": "press_key", "browser_back": "back", "browser_forward": "forward", "browser_reload": "reload", "browser_scroll": "scroll", "browser_select_option": "select_option", "browser_wait_for": "wait_for", "browser_get_text": "get_text", "browser_wait": "wait"}[name]
+	method := map[string]string{
+		"browser_tab_new": "tabs.new", "browser_tab_close": "tabs.close", "browser_done": "done", "browser_tab_select": "tabs.select", "browser_navigate": "navigate", "browser_snapshot": "snapshot", "browser_inspect_dom": "inspect", "browser_click": "click", "browser_handle_dialog": "dialog", "browser_downloads": "downloads", "browser_hover": "hover", "browser_drag": "drag", "browser_type": "type", "browser_press_key": "press_key", "browser_back": "back", "browser_forward": "forward", "browser_reload": "reload", "browser_scroll": "scroll", "browser_select_option": "select_option", "browser_wait_for": "wait_for", "browser_get_text": "get_text", "browser_wait": "wait"}[name]
 	params := map[string]any{}
 	timeout := time.Duration(0)
 	switch name {
+	case "browser_tab_new":
+		params = browserDispatchParams(args, "url")
 	case "browser_tab_close", "browser_tab_select":
 		params = browserDispatchParams(args, "tabId")
 	case "browser_done":

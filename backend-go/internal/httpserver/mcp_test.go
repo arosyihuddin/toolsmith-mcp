@@ -181,7 +181,7 @@ func TestMCPRouteAcceptsConfigAPITokenAndScopedOAuthAccessToken(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.yml")
-	if err := os.WriteFile(configPath, []byte("security:\n  api_token: api-token-from-config\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("security:\n  api_token: api-token-from-config\noauth:\n  public_url: https://toolsmith-dev.arosyihuddin.com\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	previousToken, hadToken := os.LookupEnv("TOOLSMITH_API_TOKEN")
@@ -194,7 +194,15 @@ func TestMCPRouteAcceptsConfigAPITokenAndScopedOAuthAccessToken(t *testing.T) {
 		}
 	})
 	t.Setenv("MCP_HTTP_PATH", "/mcp")
-	t.Setenv("MCP_PUBLIC_URL", "")
+	previousPublicURL, hadPublicURL := os.LookupEnv("MCP_PUBLIC_URL")
+	_ = os.Unsetenv("MCP_PUBLIC_URL")
+	t.Cleanup(func() {
+		if hadPublicURL {
+			_ = os.Setenv("MCP_PUBLIC_URL", previousPublicURL)
+		} else {
+			_ = os.Unsetenv("MCP_PUBLIC_URL")
+		}
+	})
 	if err := cli.ApplyConfig(configPath); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +220,7 @@ func TestMCPRouteAcceptsConfigAPITokenAndScopedOAuthAccessToken(t *testing.T) {
 
 	const oauthToken = "oauth-access-token-for-mcp-test"
 	hash := sha256.Sum256([]byte(oauthToken))
-	resource := "http://127.0.0.1:48766/mcp"
+	resource := "https://toolsmith-dev.arosyihuddin.com/mcp"
 	_, err = store.DB().ExecContext(ctx, `INSERT INTO oauth_tokens(token_hash,client_id,token_type,scopes,resource,expires_at,created_at) VALUES(?,?,'access',?,?,?,?)`, hex.EncodeToString(hash[:]), "test-client", `["mcp:tools"]`, resource, time.Now().Unix()+300, time.Now().Unix())
 	if err != nil {
 		t.Fatal(err)
@@ -221,12 +229,35 @@ func TestMCPRouteAcceptsConfigAPITokenAndScopedOAuthAccessToken(t *testing.T) {
 	call := func(token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:48766/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 		req.Header.Set("Authorization", "Bearer "+token)
+		req.RemoteAddr = "127.0.0.1:43122"
+		req.Header.Set("X-Forwarded-Host", "toolsmith-dev.arosyihuddin.com")
+		req.Header.Set("X-Forwarded-Proto", "https")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		return rec
 	}
 	if got := call(oauthToken); got.Code != http.StatusOK {
 		t.Fatalf("valid OAuth access token status=%d body=%s", got.Code, got.Body.String())
+	}
+	untrusted := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:48766/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	untrusted.Header.Set("Authorization", "Bearer "+oauthToken)
+	untrusted.RemoteAddr = "198.51.100.10:43122"
+	untrusted.Header.Set("X-Forwarded-Host", "attacker.example")
+	untrusted.Header.Set("X-Forwarded-Proto", "https")
+	untrustedResponse := httptest.NewRecorder()
+	handler.ServeHTTP(untrustedResponse, untrusted)
+	if untrustedResponse.Code != http.StatusOK {
+		t.Fatalf("untrusted forwarded headers should be ignored when public_url is configured: status=%d", untrustedResponse.Code)
+	}
+	spoofed := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:48766/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	spoofed.Header.Set("Authorization", "Bearer "+oauthToken)
+	spoofed.RemoteAddr = "127.0.0.1:43122"
+	spoofed.Header.Set("X-Forwarded-Host", "attacker.example")
+	spoofed.Header.Set("X-Forwarded-Proto", "https")
+	spoofedResponse := httptest.NewRecorder()
+	handler.ServeHTTP(spoofedResponse, spoofed)
+	if spoofedResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("mismatched trusted forwarded host status=%d, want 401", spoofedResponse.Code)
 	}
 	if got := call("api-token-from-config"); got.Code != http.StatusOK {
 		t.Fatalf("config API token status=%d body=%s", got.Code, got.Body.String())

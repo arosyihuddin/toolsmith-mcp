@@ -252,10 +252,10 @@ Checklist implementasi:
 - [x] Self-update mengambil GitHub latest stable release, memilih asset sesuai OS/arsitektur, memverifikasi entri SHA-256 tepat di `SHA256SUMS`, lalu menolak checksum hilang, duplikat, invalid, atau mismatch sebelum mengekstrak/menjalankan binary.
 - [x] Ekstraksi archive menolak path traversal, symlink, dan tipe entry tidak didukung; release metadata/tag/version divalidasi.
 - [x] Update mempertahankan config/data, menyimpan binary/UI/release metadata sebelumnya, mengganti binary secara atomic, dan menyediakan `toolsmith rollback`.
-- [x] Installer membuat `~/.toolsmith/{app,bin,config,data}`, symlink `~/.local/bin/toolsmith`, dan systemd user unit `toolsmith.service`; enable/start hanya dilakukan saat pengguna menjalankan install.
+- [x] Installer Linux membuat `~/.toolsmith/{app,bin,config,data}`, symlink `~/.local/bin/toolsmith`, dan systemd user unit `toolsmith.service`; Windows membuat launcher `.cmd` dan macOS membuat symlink user-bin. Windows/macOS install/update/rollback/uninstall tidak memerlukan systemd dan tidak mendaftarkan background service.
 - [x] Go config loader membaca YAML yang kompatibel dengan field konfigurasi utama dan mempertahankan prioritas environment variable di atas file.
-- [x] Release packaging cross-compile `linux/amd64`, `linux/arm64`, dan `android/arm64`; tiap archive berisi binary, static UI, release metadata, license/notice. GitHub workflow membangun dan menyertakan ydotool bundle pada dua archive Linux; local package run tanpa cross-compiler ydotool tidak menyertakannya.
-- [x] GitHub Actions release workflow membangun tiga target dan mengunggah archive plus satu `SHA256SUMS`; workflow hanya berjalan saat tag `v*` dipush. Pekerjaan lokal fase ini tidak membuat tag atau publish release.
+- [x] Release packaging cross-compile `linux/amd64`, `linux/arm64`, `android/arm64`, `windows/amd64`, `darwin/arm64`, dan `darwin/amd64`; tiap archive berisi binary native (Windows `.exe`), static UI, release metadata, license/notice. GitHub workflow menyertakan ydotool bundle hanya pada dua archive Linux.
+- [x] GitHub Actions release workflow meng-cross-compile enam target dan mengunggah archive plus satu `SHA256SUMS`; workflow hanya berjalan saat tag `v*` dipush. Pekerjaan lokal fase ini tidak membuat tag atau publish release.
 - [x] Unit tests untuk checksum valid/mismatch, path traversal, update terhadap fake local release, preservasi config/data, backup UI/binary, rollback, dan YAML config.
 - [ ] Uji clean install dan update pada host Linux/systemd nyata serta Android runtime. Cross-compile Android bukan klaim bahwa systemd installer mendukung Android.
 - [ ] Lengkapi parity CLI: nightly channel/fallback main, `setup-input`/ydotool daemon setup, `setup-token`, `reset-password`, legacy `.env` migration, dan interaksi desktop input optional.
@@ -274,7 +274,7 @@ toolsmith uninstall              # mempertahankan config dan data
 toolsmith uninstall --purge      # menghapus seluruh ~/.toolsmith
 ```
 
-`install.sh` adalah bootstrap Linux/systemd: menginisialisasi user manager/lingering seperti installer sebelumnya, mengunduh archive target, memverifikasi `SHA256SUMS`, lalu menyerahkan instalasi ke `toolsmith install --bundle`. `toolsmith update` hanya mengambil stable release saat ini; nightly source fallback belum tersedia. Android/arm64 hanya target build/package, bukan target installer systemd.
+`install.sh` tetap bootstrap Linux/systemd: menginisialisasi user manager/lingering, mengunduh archive target, memverifikasi `SHA256SUMS`, lalu menyerahkan instalasi ke `toolsmith install --bundle`. Pada Windows/macOS, pengguna mengunduh archive yang cocok, mengekstrak, lalu menjalankan `toolsmith.exe install --bundle .` atau `./toolsmith install --bundle .`; `update` dapat mengambil stable release, tetapi proses server harus dihentikan/dijalankan ulang manual. CLI `start`/`stop`/`restart`/`logs` dan service otomatis hanya tersedia di Linux/systemd. Android/arm64 tetap target build/package, bukan target installer desktop.
 
 **Rollback:** `toolsmith update` menyimpan binary lama sebagai `~/.toolsmith/bin/toolsmith-go.previous`, UI lama sebagai `~/.toolsmith/app/ui.previous`, dan metadata lama sebagai `release.json.previous`. `toolsmith rollback` menghentikan user service, memulihkan ketiganya, lalu memulai service. Config dan SQLite data tidak dipindahkan atau dimigrasikan oleh updater. Simpan backup eksternal sebelum cutover; jangan menganggap rollback binary dapat membatalkan perubahan skema/data yang dilakukan versi baru.
 
@@ -359,7 +359,7 @@ bergantung pada server yang dikonfigurasi dan aktif.
    tidak diekspos; certificate stores distro-specific belum seluruhnya dipindai;
    Docker SSH/TLS contexts belum didukung; parser Nginx bukan grammar penuh.
 8. Desktop/OS: screenshot/window/app discovery masih Linux/Hyprland-specific; adapter
-   Windows/macOS belum tersedia. CLI `setup-input`/ydotool daemon + uinput permission,
+   Windows/macOS memiliki installer manual-process, tetapi secure filesystem primitives dan desktop input native masih Linux-only; interactive PTY tersedia di Linux/macOS tetapi belum di Windows. CLI `setup-input`/ydotool daemon + uinput permission,
    `setup-token`, `reset-password`, nightly fallback, dan legacy `.env` migration
    masih tertunda.
 9. CLI release: clean install/update/rollback pada host systemd disposable belum

@@ -29,6 +29,15 @@ jobs:
         working-directory: backend-go
         run: go vet ./...
 
+      - name: Cross-compile supported release targets
+        working-directory: backend-go
+        env:
+          CGO_ENABLED: 0
+        run: |
+          for target in linux/amd64 linux/arm64 android/arm64 windows/amd64 darwin/arm64 darwin/amd64; do
+            GOOS="${target%/*}" GOARCH="${target#*/}" go build -o "$RUNNER_TEMP/toolsmith-${target//\//-}" ./cmd/toolsmith
+          done
+
       - name: Setup Bun (internal UI build only)
         uses: oven-sh/setup-bun@v2
         with:

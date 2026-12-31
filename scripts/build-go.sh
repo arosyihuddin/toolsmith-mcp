@@ -11,7 +11,7 @@ OUTPUT="$OUTPUT_DIR/toolsmith-go"
 
 if ! command -v "$GO_BIN" >/dev/null 2>&1; then
   echo "Go compiler not found: $GO_BIN" >&2
-  echo "Install Go 1.23 or newer, or set GO to the go executable." >&2
+  echo "Install Go 1.26 or newer, or set GO to the go executable." >&2
   exit 127
 fi
 

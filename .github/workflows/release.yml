@@ -1,4 +1,4 @@
-name: Release
+name: Go Release
 
 on:
   push:
@@ -15,47 +15,41 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: backend-go/go.sum
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
 
-      - name: Install dependencies
+      - name: Install UI dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build Toolsmith
-        run: bun run build
+      - name: Build static UI
+        run: bun run build:ui
 
-      - name: Build bundled ydotool
+      - name: Build bundled ydotool for Linux
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           scripts/build-ydotool.sh vendor/ydotool x86_64 aarch64
 
-      - name: Package release archive
+      - name: Build release archives and checksums
         env:
           TAG: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
         run: |
           VERSION="${TAG#v}"
-          PKG_VERSION=$(bun -e "console.log(require('./package.json').version)")
-          if [ "$VERSION" != "$PKG_VERSION" ]; then
-            echo "Tag $TAG does not match package.json version $PKG_VERSION" >&2
-            exit 1
-          fi
-
-          printf '{"commit":"%s","version":"%s","ref":"%s"}\n' "$SHA" "$VERSION" "$TAG" > release.json
-
-          ASSET="toolsmith-${VERSION}.tar.gz"
-          tar -czf "$ASSET" dist src package.json bun.lock tsconfig.json vite.config.ts release.json vendor
-          sha256sum "$ASSET" > SHA256SUMS
-
-          echo "ASSET=$ASSET" >> "$GITHUB_ENV"
+          scripts/package-go-release.sh "$VERSION" "$SHA"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            ${{ env.ASSET }}
-            SHA256SUMS
+            dist-release/toolsmith_*.tar.gz
+            dist-release/SHA256SUMS
           generate_release_notes: true

@@ -1,7 +1,7 @@
 BUN ?= bun
 GO ?= go
 
-.PHONY: help cli install update start stop restart status logs uninstall purge test typecheck build build-ui build-go build-migration
+.PHONY: help cli install update start stop restart status logs uninstall purge test typecheck build build-ui build-go build-migration package-go-release
 
 help:
 	@echo "Toolsmith"
@@ -22,6 +22,7 @@ help:
 	@echo "  make build-ui        Build the internal SvelteKit SPA to dist/ui"
 	@echo "  make build-go        Build the Go backend to dist/toolsmith-go"
 	@echo "  make build-migration Build the SPA and Go backend"
+	@echo "  make package-go-release VERSION=x.y.z COMMIT=<sha> Build local Go release archives (no publish)"
 
 cli:
 	$(BUN) run src/cli.ts
@@ -69,3 +70,8 @@ build-go:
 	GO="$(GO)" ./scripts/build-go.sh
 
 build-migration: build-ui build-go
+
+package-go-release: build-ui
+	@test -n "$(VERSION)" || (echo "Set VERSION=x.y.z" >&2; exit 2)
+	@test -n "$(COMMIT)" || (echo "Set COMMIT=<sha>" >&2; exit 2)
+	./scripts/package-go-release.sh "$(VERSION)" "$(COMMIT)"

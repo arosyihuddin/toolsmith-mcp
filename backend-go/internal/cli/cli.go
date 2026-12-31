@@ -1,0 +1,884 @@
+package cli
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+const (
+	defaultRepository = "arosyihuddin/toolsmith-mcp"
+	serviceName       = "toolsmith.service"
+	binaryName        = "toolsmith"
+)
+
+type release struct {
+	TagName    string         `json:"tag_name"`
+	Draft      bool           `json:"draft"`
+	Prerelease bool           `json:"prerelease"`
+	Assets     []releaseAsset `json:"assets"`
+}
+type releaseAsset struct {
+	Name string `json:"name"`
+	URL  string `json:"browser_download_url"`
+}
+type releaseInfo struct {
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
+	Ref     string `json:"ref"`
+}
+type Options struct {
+	Home        string
+	UserHome    string
+	SystemdRoot string
+	Repository  string
+	APIURL      string
+	HTTPClient  *http.Client
+	GOOS        string
+	GOARCH      string
+	Stdout      io.Writer
+	Stderr      io.Writer
+	Systemctl   string
+}
+type App struct{ opts Options }
+
+func New(opts Options) *App {
+	if opts.UserHome == "" {
+		opts.UserHome = userHome()
+	}
+	if opts.SystemdRoot == "" {
+		opts.SystemdRoot = "/run/systemd/system"
+	}
+	if opts.Home == "" {
+		opts.Home = filepath.Join(opts.UserHome, ".toolsmith")
+	}
+	if opts.Repository == "" {
+		opts.Repository = defaultRepository
+	}
+	if opts.APIURL == "" {
+		opts.APIURL = "https://api.github.com/repos/" + opts.Repository + "/releases/latest"
+	}
+	if opts.HTTPClient == nil {
+		opts.HTTPClient = &http.Client{Timeout: 2 * time.Minute}
+	}
+	if opts.GOOS == "" {
+		opts.GOOS = runtime.GOOS
+	}
+	if opts.GOARCH == "" {
+		opts.GOARCH = runtime.GOARCH
+	}
+	if opts.Stdout == nil {
+		opts.Stdout = os.Stdout
+	}
+	if opts.Stderr == nil {
+		opts.Stderr = os.Stderr
+	}
+	if opts.Systemctl == "" {
+		opts.Systemctl = "systemctl"
+	}
+	return &App{opts: opts}
+}
+
+func userHome() string            { home, _ := os.UserHomeDir(); return home }
+func (a *App) root() string       { return a.opts.Home }
+func (a *App) home() string       { return a.opts.UserHome }
+func (a *App) appDir() string     { return filepath.Join(a.root(), "app") }
+func (a *App) binDir() string     { return filepath.Join(a.root(), "bin") }
+func (a *App) dataDir() string    { return filepath.Join(a.root(), "data") }
+func (a *App) configDir() string  { return filepath.Join(a.root(), "config") }
+func (a *App) configFile() string { return filepath.Join(a.configDir(), "config.yml") }
+func (a *App) unitDir() string    { return filepath.Join(a.home(), ".config", "systemd", "user") }
+func (a *App) userBinDir() string { return filepath.Join(a.home(), ".local", "bin") }
+func (a *App) binaryPath() string { return filepath.Join(a.binDir(), binaryName+"-go") }
+func (a *App) unitPath() string   { return filepath.Join(a.unitDir(), serviceName) }
+
+func (a *App) Run(ctx context.Context, args []string) error {
+	command := "help"
+	if len(args) > 0 {
+		command = args[0]
+	}
+	switch command {
+	case "help", "--help", "-h":
+		a.help()
+	case "version":
+		return a.version()
+	case "install":
+		if len(args) == 3 && args[1] == "--bundle" {
+			return a.installBundle(args[2])
+		}
+		if len(args) != 1 {
+			return errors.New("usage: toolsmith install [--bundle DIRECTORY]")
+		}
+		return a.install(ctx)
+	case "update":
+		return a.update(ctx)
+	case "rollback":
+		return a.rollback()
+	case "start":
+		return a.systemctl("start", serviceName)
+	case "stop":
+		return a.systemctl("stop", serviceName)
+	case "restart":
+		return a.systemctl("restart", serviceName)
+	case "status":
+		return a.status()
+	case "logs":
+		return a.runCommand("journalctl", "--user", "-u", serviceName, "-f")
+	case "uninstall":
+		purge := len(args) > 1 && args[1] == "--purge"
+		return a.uninstall(purge)
+	case "serve":
+		return errors.New("serve is the server entrypoint; invoke toolsmith without a subcommand")
+	default:
+		a.help()
+		return fmt.Errorf("unknown command %q", command)
+	}
+	return nil
+}
+
+func (a *App) help() {
+	fmt.Fprintln(a.opts.Stdout, "Toolsmith Go CLI\n\nUsage:\n  toolsmith install [--bundle DIRECTORY]\n  toolsmith update\n  toolsmith rollback\n  toolsmith start | stop | restart | status | logs\n  toolsmith uninstall [--purge]\n  toolsmith version\n\nInstall/update verify release assets against SHA256SUMS before replacing files. User data and config are preserved by default.")
+}
+
+func (a *App) version() error {
+	info, err := a.readInstalledRelease()
+	if err != nil {
+		return fmt.Errorf("Toolsmith Go (release metadata unavailable): %w", err)
+	}
+	fmt.Fprintf(a.opts.Stdout, "Toolsmith %s (%s)\nCommit: %s\n", info.Version, info.Ref, info.Commit)
+	return nil
+}
+
+func (a *App) status() error {
+	if _, err := os.Stat(a.binaryPath()); err != nil {
+		return errors.New("Toolsmith is not installed")
+	}
+	if info, err := a.readInstalledRelease(); err == nil {
+		fmt.Fprintf(a.opts.Stdout, "Toolsmith %s (%s)\nCommit: %s\n", info.Version, info.Ref, info.Commit)
+	}
+	return a.systemctl("status", serviceName)
+}
+
+func (a *App) install(ctx context.Context) error {
+	if a.opts.GOOS != "linux" {
+		return fmt.Errorf("systemd user installation is supported on Linux only (got %s)", a.opts.GOOS)
+	}
+	if err := a.ensureUserManager(); err != nil {
+		return err
+	}
+	if _, err := os.Stat(a.binaryPath()); err == nil {
+		return errors.New("Toolsmith is already installed; use: toolsmith update")
+	}
+	if err := a.ensureDirectories(); err != nil {
+		return err
+	}
+	stage, info, err := a.downloadRelease(ctx)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(filepath.Dir(stage))
+	if err := a.installStage(stage, info, false); err != nil {
+		return err
+	}
+	if err := a.configureUserPath(); err != nil {
+		return err
+	}
+	if err := a.writeUnit(); err != nil {
+		return err
+	}
+	if err := a.systemctl("daemon-reload"); err != nil {
+		return err
+	}
+	if err := a.systemctl("enable", serviceName); err != nil {
+		return err
+	}
+	if err := a.systemctl("start", serviceName); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.opts.Stdout, "Installed Toolsmith %s. Config and data are in %s.\n", info.Version, a.root())
+	return nil
+}
+
+func (a *App) installBundle(directory string) error {
+	if a.opts.GOOS != "linux" {
+		return fmt.Errorf("systemd user installation is supported on Linux only (got %s)", a.opts.GOOS)
+	}
+	if err := a.ensureUserManager(); err != nil {
+		return err
+	}
+	if _, err := os.Stat(a.binaryPath()); err == nil {
+		return errors.New("Toolsmith is already installed; use: toolsmith update")
+	}
+	stage, err := filepath.Abs(directory)
+	if err != nil {
+		return err
+	}
+	var info releaseInfo
+	data, err := os.ReadFile(filepath.Join(stage, "release.json"))
+	if err != nil {
+		return fmt.Errorf("bundle release.json: %w", err)
+	}
+	if err := json.Unmarshal(data, &info); err != nil {
+		return err
+	}
+	if !validTag(info.Ref) || info.Version != strings.TrimPrefix(info.Ref, "v") || strings.TrimSpace(info.Commit) == "" {
+		return errors.New("bundle release metadata is invalid")
+	}
+	if _, err := os.Stat(filepath.Join(stage, binaryName)); err != nil {
+		return errors.New("bundle binary is missing")
+	}
+	if _, err := os.Stat(filepath.Join(stage, "ui")); err != nil {
+		return errors.New("bundle UI directory is missing")
+	}
+	if err := a.ensureDirectories(); err != nil {
+		return err
+	}
+	if err := a.installStage(stage, info, false); err != nil {
+		return err
+	}
+	if err := a.configureUserPath(); err != nil {
+		return err
+	}
+	if err := a.writeUnit(); err != nil {
+		return err
+	}
+	if err := a.systemctl("daemon-reload"); err != nil {
+		return err
+	}
+	if err := a.systemctl("enable", serviceName); err != nil {
+		return err
+	}
+	if err := a.systemctl("start", serviceName); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.opts.Stdout, "Installed Toolsmith %s from verified local bundle.\n", info.Version)
+	return nil
+}
+
+func (a *App) update(ctx context.Context) error {
+	if a.opts.GOOS != "linux" {
+		return fmt.Errorf("systemd user update is supported on Linux only (got %s)", a.opts.GOOS)
+	}
+	if _, err := os.Stat(a.binaryPath()); err != nil {
+		return errors.New("Toolsmith is not installed; run: toolsmith install")
+	}
+	if err := a.ensureUserManager(); err != nil {
+		return err
+	}
+	stage, info, err := a.downloadRelease(ctx)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(filepath.Dir(stage))
+	if err := a.installStage(stage, info, true); err != nil {
+		return err
+	}
+	if err := a.systemctl("daemon-reload"); err != nil {
+		return err
+	}
+	if err := a.systemctl("restart", serviceName); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.opts.Stdout, "Updated Toolsmith to %s and restarted %s. Existing config and data were preserved.\n", info.Version, serviceName)
+	return nil
+}
+
+func (a *App) ensureDirectories() error {
+	for _, dir := range []string{a.root(), a.appDir(), a.binDir(), a.dataDir(), a.configDir(), a.unitDir(), a.userBinDir()} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create %s: %w", dir, err)
+		}
+	}
+	return a.ensureConfig()
+}
+
+func (a *App) ensureConfig() error {
+	if _, err := os.Stat(a.configFile()); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	token := make([]byte, 32)
+	if _, err := rand.Read(token); err != nil {
+		return err
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return err
+	}
+	content := fmt.Sprintf("server:\n  host: 127.0.0.1\n  port: 48765\n  path: /mcp\n  transport: http\nsecurity:\n  api_token: %s\n  encryption_key: %s\noauth:\n  public_url: \"\"\n  username: toolsmith\n  password: \"\"\nlogging:\n  level: info\n", hex.EncodeToString(token), hex.EncodeToString(key))
+	return writeAtomic(a.configFile(), []byte(content), 0o600)
+}
+
+func (a *App) configureUserPath() error {
+	shell := filepath.Base(os.Getenv("SHELL"))
+	var path, entry string
+	switch shell {
+	case "bash":
+		path = filepath.Join(a.home(), ".bashrc")
+		entry = `export PATH="$HOME/.local/bin:$PATH"`
+	case "zsh":
+		path = filepath.Join(a.home(), ".zshrc")
+		entry = `export PATH="$HOME/.local/bin:$PATH"`
+	case "fish":
+		path = filepath.Join(a.home(), ".config", "fish", "config.fish")
+		entry = `fish_add_path "$HOME/.local/bin"`
+	default:
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	current, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if strings.Contains(string(current), entry) {
+		return nil
+	}
+	content := string(current)
+	if content != "" && !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	content += entry + "\n"
+	return os.WriteFile(path, []byte(content), 0o644)
+}
+
+func (a *App) ensureUserManager() error {
+	if _, err := os.Stat(a.opts.SystemdRoot); err != nil {
+		return errors.New("systemd is not running; Toolsmith requires a systemd-based Linux host")
+	}
+	if err := a.runCommandQuiet(a.opts.Systemctl, "--user", "show-environment"); err != nil {
+		return errors.New("systemd user manager is unavailable; enable lingering with: sudo loginctl enable-linger \"$USER\"")
+	}
+	return nil
+}
+
+func (a *App) writeUnit() error {
+	unit := fmt.Sprintf("[Unit]\nDescription=Toolsmith MCP Server (user)\nAfter=network.target\n\n[Service]\nType=simple\nWorkingDirectory=%s\nEnvironment=NODE_ENV=production\nEnvironment=TOOLSMITH_CONFIG=%s\nEnvironment=TOOLSMITH_DATA_DIR=%s\nEnvironment=TOOLSMITH_UI_DIR=%s\nEnvironment=TOOLSMITH_DEFAULT_CWD=%s\nEnvironment=PATH=%s:/usr/local/bin:/usr/bin:/bin\nExecStart=%s\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n", a.appDir(), a.configFile(), a.dataDir(), filepath.Join(a.appDir(), "ui"), filepath.Join(a.root(), "workspace"), a.binDir(), a.binaryPath())
+	if err := os.MkdirAll(a.unitDir(), 0o700); err != nil {
+		return err
+	}
+	return writeAtomic(a.unitPath(), []byte(unit), 0o600)
+}
+
+func (a *App) downloadRelease(ctx context.Context) (string, releaseInfo, error) {
+	var zero releaseInfo
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, a.opts.APIURL, nil)
+	if err != nil {
+		return "", zero, err
+	}
+	request.Header.Set("Accept", "application/vnd.github+json")
+	response, err := a.opts.HTTPClient.Do(request)
+	if err != nil {
+		return "", zero, fmt.Errorf("fetch latest release: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", zero, fmt.Errorf("fetch latest release: HTTP %d", response.StatusCode)
+	}
+	var rel release
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&rel); err != nil {
+		return "", zero, fmt.Errorf("decode release metadata: %w", err)
+	}
+	if rel.Draft || rel.Prerelease || !validTag(rel.TagName) {
+		return "", zero, errors.New("GitHub returned an invalid, draft, or prerelease release")
+	}
+	version := strings.TrimPrefix(rel.TagName, "v")
+	assetName := fmt.Sprintf("toolsmith_%s_%s_%s.tar.gz", version, a.opts.GOOS, a.opts.GOARCH)
+	assetURL, sumsURL := "", ""
+	for _, asset := range rel.Assets {
+		switch asset.Name {
+		case assetName:
+			assetURL = asset.URL
+		case "SHA256SUMS":
+			sumsURL = asset.URL
+		}
+	}
+	if assetURL == "" || sumsURL == "" {
+		return "", zero, fmt.Errorf("release %s is missing %s or SHA256SUMS", rel.TagName, assetName)
+	}
+	stage, err := os.MkdirTemp("", "toolsmith-release-*")
+	if err != nil {
+		return "", zero, err
+	}
+	cleanup := func(e error) (string, releaseInfo, error) { os.RemoveAll(stage); return "", zero, e }
+	archivePath := filepath.Join(stage, assetName)
+	if err := a.download(ctx, assetURL, archivePath, 512<<20); err != nil {
+		return cleanup(err)
+	}
+	sumsPath := filepath.Join(stage, "SHA256SUMS")
+	if err := a.download(ctx, sumsURL, sumsPath, 1<<20); err != nil {
+		return cleanup(err)
+	}
+	if err := verifySHA256SUMS(sumsPath, archivePath, assetName); err != nil {
+		return cleanup(err)
+	}
+	payload := filepath.Join(stage, "payload")
+	if err := os.Mkdir(payload, 0o700); err != nil {
+		return cleanup(err)
+	}
+	if err := extractArchive(archivePath, payload); err != nil {
+		return cleanup(err)
+	}
+	var info releaseInfo
+	metadata, err := os.ReadFile(filepath.Join(payload, "release.json"))
+	if err != nil {
+		return cleanup(fmt.Errorf("release metadata missing: %w", err))
+	}
+	if err := json.Unmarshal(metadata, &info); err != nil {
+		return cleanup(fmt.Errorf("invalid release metadata: %w", err))
+	}
+	if info.Version != version || info.Ref != rel.TagName || strings.TrimSpace(info.Commit) == "" {
+		return cleanup(errors.New("release.json does not match GitHub release tag or has no commit"))
+	}
+	if st, err := os.Stat(filepath.Join(payload, binaryName)); err != nil || !st.Mode().IsRegular() {
+		return cleanup(errors.New("release archive does not contain the toolsmith binary"))
+	}
+	if st, err := os.Stat(filepath.Join(payload, "ui")); err != nil || !st.IsDir() {
+		return cleanup(errors.New("release archive does not contain the UI directory"))
+	}
+	return payload, info, nil
+}
+
+func (a *App) download(ctx context.Context, url, destination string, limit int64) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	response, err := a.opts.HTTPClient.Do(request)
+	if err != nil {
+		return fmt.Errorf("download release asset: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("download release asset: HTTP %d", response.StatusCode)
+	}
+	file, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(file, io.LimitReader(response.Body, limit+1))
+	closeErr := file.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	st, err := os.Stat(destination)
+	if err != nil {
+		return err
+	}
+	if st.Size() > limit {
+		return errors.New("release asset exceeds size limit")
+	}
+	return nil
+}
+
+func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) error {
+	if err := a.ensureDirectories(); err != nil {
+		return err
+	}
+	newBinary := filepath.Join(stage, binaryName)
+	if err := os.Chmod(newBinary, 0o755); err != nil {
+		return err
+	}
+	if keepPrevious {
+		if _, err := os.Stat(filepath.Join(a.appDir(), "release.json")); err == nil {
+			if err := copyFileAtomic(filepath.Join(a.appDir(), "release.json.previous"), filepath.Join(a.appDir(), "release.json"), 0o600); err != nil {
+				return fmt.Errorf("preserve previous release metadata: %w", err)
+			}
+		}
+		if err := copyFileAtomic(a.binaryPath()+".previous", a.binaryPath(), 0o755); err != nil {
+			return fmt.Errorf("preserve previous binary: %w", err)
+		}
+		oldUI := filepath.Join(a.appDir(), "ui")
+		if _, err := os.Stat(oldUI); err == nil {
+			if err := os.RemoveAll(oldUI + ".previous"); err != nil {
+				return err
+			}
+			if err := os.Rename(oldUI, oldUI+".previous"); err != nil {
+				return err
+			}
+		}
+	}
+	if err := copyFileAtomic(a.binaryPath(), newBinary, 0o755); err != nil {
+		return fmt.Errorf("install binary: %w", err)
+	}
+	uiStage := filepath.Join(stage, "ui")
+	uiTarget := filepath.Join(a.appDir(), "ui")
+	if err := replaceDirectory(uiTarget, uiStage); err != nil {
+		return fmt.Errorf("install UI: %w", err)
+	}
+	if err := copyFileAtomic(filepath.Join(a.appDir(), "release.json"), filepath.Join(stage, "release.json"), 0o600); err != nil {
+		return err
+	}
+	archDir := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[a.opts.GOARCH]
+	if archDir != "" {
+		vendorDir := filepath.Join(stage, "vendor-ydotool", archDir)
+		for _, name := range []string{"ydotool", "ydotoold"} {
+			source := filepath.Join(vendorDir, name)
+			if _, err := os.Stat(source); err == nil {
+				if err := copyFileAtomic(filepath.Join(a.binDir(), name), source, 0o755); err != nil {
+					return fmt.Errorf("install bundled %s: %w", name, err)
+				}
+			}
+		}
+	}
+	launcher := "#!/bin/sh\nexec \"$HOME/.toolsmith/bin/toolsmith-go\" \"$@\"\n"
+	if err := writeAtomic(filepath.Join(a.binDir(), "toolsmith"), []byte(launcher), 0o755); err != nil {
+		return err
+	}
+	link := filepath.Join(a.userBinDir(), "toolsmith")
+	_ = os.Remove(link)
+	if err := os.Symlink(filepath.Join(a.binDir(), "toolsmith"), link); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (a *App) rollback() error {
+	previous := a.binaryPath() + ".previous"
+	if _, err := os.Stat(previous); err != nil {
+		return errors.New("no previous binary is available for rollback")
+	}
+	if err := a.systemctl("stop", serviceName); err != nil {
+		return err
+	}
+	if err := os.Rename(a.binaryPath(), a.binaryPath()+".failed"); err != nil {
+		return err
+	}
+	if err := os.Rename(previous, a.binaryPath()); err != nil {
+		_ = os.Rename(a.binaryPath()+".failed", a.binaryPath())
+		return err
+	}
+	oldUI := filepath.Join(a.appDir(), "ui.previous")
+	if _, err := os.Stat(oldUI); err == nil {
+		failedUI := filepath.Join(a.appDir(), "ui.failed")
+		_ = os.RemoveAll(failedUI)
+		_ = os.Rename(filepath.Join(a.appDir(), "ui"), failedUI)
+		if err := os.Rename(oldUI, filepath.Join(a.appDir(), "ui")); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Stat(filepath.Join(a.appDir(), "release.json.previous")); err == nil {
+		if err := os.Rename(filepath.Join(a.appDir(), "release.json.previous"), filepath.Join(a.appDir(), "release.json")); err != nil {
+			return err
+		}
+	}
+	_ = os.Remove(a.binaryPath() + ".failed")
+	_ = os.RemoveAll(filepath.Join(a.appDir(), "ui.failed"))
+	if err := a.systemctl("start", serviceName); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.opts.Stdout, "Rolled back to the previous Toolsmith binary and UI.")
+	return nil
+}
+
+func (a *App) uninstall(purge bool) error {
+	if a.opts.GOOS != "linux" {
+		return errors.New("uninstall is supported on Linux with systemd user services only")
+	}
+	_ = a.systemctl("disable", "--now", serviceName)
+	_ = os.Remove(a.unitPath())
+	_ = a.systemctl("daemon-reload")
+	_ = os.Remove(filepath.Join(a.userBinDir(), "toolsmith"))
+	if purge {
+		if err := os.RemoveAll(a.root()); err != nil {
+			return err
+		}
+		fmt.Fprintln(a.opts.Stdout, "Uninstalled Toolsmith and removed its data.")
+		return nil
+	}
+	for _, path := range []string{a.appDir(), a.binDir()} {
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(a.opts.Stdout, "Uninstalled Toolsmith. Config and data were preserved in %s.\n", a.root())
+	return nil
+}
+
+func (a *App) readInstalledRelease() (releaseInfo, error) {
+	var info releaseInfo
+	data, err := os.ReadFile(filepath.Join(a.appDir(), "release.json"))
+	if err != nil {
+		return info, err
+	}
+	err = json.Unmarshal(data, &info)
+	return info, err
+}
+func (a *App) systemctl(args ...string) error {
+	return a.runCommand(a.opts.Systemctl, append([]string{"--user"}, args...)...)
+}
+func (a *App) runCommand(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdout = a.opts.Stdout
+	cmd.Stderr = a.opts.Stderr
+	cmd.Stdin = os.Stdin
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return nil
+}
+func (a *App) runCommandQuiet(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Run()
+}
+
+func validTag(tag string) bool {
+	if !strings.HasPrefix(tag, "v") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(tag, "v"), ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func verifySHA256SUMS(manifestPath, archivePath, assetName string) error {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return err
+	}
+	found := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		name := strings.TrimPrefix(fields[1], "*")
+		if name == assetName {
+			if found != "" {
+				return errors.New("SHA256SUMS contains duplicate entries for release asset")
+			}
+			found = fields[0]
+		}
+	}
+	if len(found) != sha256.Size*2 {
+		return fmt.Errorf("SHA256SUMS does not contain a valid SHA-256 entry for %s", assetName)
+	}
+	if _, err := hex.DecodeString(found); err != nil {
+		return errors.New("SHA256SUMS contains an invalid digest")
+	}
+	file, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return err
+	}
+	actual := hex.EncodeToString(hash.Sum(nil))
+	if actual != strings.ToLower(found) {
+		return fmt.Errorf("SHA-256 mismatch for %s: expected %s, got %s", assetName, found, actual)
+	}
+	return nil
+}
+
+func extractArchive(archivePath, destination string) error {
+	file, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	reader := tar.NewReader(gz)
+	root, err := filepath.Abs(destination)
+	if err != nil {
+		return err
+	}
+	entries := 0
+	var expanded int64
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		entries++
+		if entries > 10000 {
+			return errors.New("release archive contains too many entries")
+		}
+		if header.Size < 0 || header.Size > 256<<20 {
+			return fmt.Errorf("release archive entry %q exceeds size limit", header.Name)
+		}
+		expanded += header.Size
+		if expanded > 1<<30 {
+			return errors.New("release archive exceeds expanded size limit")
+		}
+		name := filepath.Clean(filepath.FromSlash(header.Name))
+		if name == "." {
+			continue
+		}
+		if filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("unsafe archive path %q", header.Name)
+		}
+		target := filepath.Join(root, name)
+		if target != root && !strings.HasPrefix(target, root+string(filepath.Separator)) {
+			return fmt.Errorf("unsafe archive path %q", header.Name)
+		}
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			mode := os.FileMode(header.Mode) & 0o755
+			if mode == 0 {
+				mode = 0o644
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(out, io.LimitReader(reader, 256<<20))
+			closeErr := out.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		default:
+			return fmt.Errorf("unsupported archive entry type for %q", header.Name)
+		}
+	}
+	return nil
+}
+
+func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".toolsmith-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}
+func copyFileAtomic(destination, source string, mode os.FileMode) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(destination), ".toolsmith-copy-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := io.Copy(tmp, input); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, destination)
+}
+func replaceDirectory(destination, source string) error {
+	stage := destination + ".new"
+	_ = os.RemoveAll(stage)
+	if err := copyTree(source, stage); err != nil {
+		return err
+	}
+	old := destination + ".swap"
+	_ = os.RemoveAll(old)
+	if _, err := os.Stat(destination); err == nil {
+		if err := os.Rename(destination, old); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(stage, destination); err != nil {
+		_ = os.Rename(old, destination)
+		return err
+	}
+	return os.RemoveAll(old)
+}
+func copyTree(source, destination string) error {
+	return filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(destination, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return errors.New("symlinks are not allowed in release UI")
+		}
+		return copyFileAtomic(target, path, 0o644)
+	})
+}

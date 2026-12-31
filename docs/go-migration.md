@@ -1,6 +1,6 @@
 # Go migration plan
 
-Status: **Fase 3 diimplementasikan sebagian**: MCP/control-plane dan sebagian tool catalog sudah berjalan di Go; parity backend belum tercapai. Dokumen ini adalah rencana migrasi bertahap untuk
+Status: **Fase 0–3 selesai sebagai baseline implementasi; Fase 4 CLI/release sudah diimplementasikan dan validasi lokal lulus; clean install pada host systemd nyata masih menjadi gate sebelum cutover.** Backend Go mendaftarkan 72 tool, terminal PTY, Server Mode, dan CLI installer/updater. Sejumlah parity detail tetap dicatat eksplisit di bawah; penyelesaian fase bukan klaim bahwa seluruh perilaku TypeScript sudah identik. Dokumen ini adalah rencana migrasi bertahap untuk
 repository `toolsmith-mcp`; bukan pernyataan bahwa seluruh backend TypeScript sudah
 digantikan Go.
 
@@ -65,10 +65,10 @@ Checklist:
 - [x] Tambahkan target Makefile untuk build UI, build Go, dan build keduanya.
 - [x] Tambahkan script build Go yang tidak mengubah build TypeScript lama.
 - [x] Dokumentasikan peta modul, fase, risiko, dan checklist migrasi.
-- [ ] Jalankan `gofmt` dan `go test ./...` setelah Go tersedia.
+- [x] Jalankan `gofmt` dan `go test ./...` setelah Go tersedia.
 - [x] Jalankan `make build-ui` dan periksa output UI hasil build (`dist/ui/200.html` dan asset tersedia).
-- [ ] Jalankan `make build-go` dan smoke test binary Go.
-- [ ] Uji HTTP health, asset, dan route SPA memakai hasil build aktual.
+- [x] Jalankan `make build-go` dan smoke test binary Go pada port/data sementara.
+- [x] Uji HTTP health, asset, dan route SPA memakai hasil build aktual.
 
 **Kriteria selesai:** UI dan Go backend dapat dibangun terpisah; binary Go dapat
 menyajikan UI yang dihasilkan build; semua test Go lulus. Fase ini tidak mengganti
@@ -216,13 +216,13 @@ Semua memakai Bearer `TOOLSMITH_API_TOKEN`. Approval state sama seperti TypeScri
 masih in-memory; tool config, permission group, dan call logs tetap tersimpan di
 SQLite yang sudah ada. Custom-rule conditions divalidasi terhadap schema seluruh tool yang terdaftar.
 
-**Batas parity:** tool catalog Go telah diperluas sebagian; daftar dan gap terkini dirinci di bawah. `/api/tool-calls` saat ini hanya mengembalikan 50 terbaru, belum ada filtering
+**Batas parity:** registry telah mencapai 72 tool; detail gap per domain dirinci di bawah. `/api/tool-calls` saat ini hanya mengembalikan 50 terbaru, belum ada filtering
 atau pagination. Bulk settings, root-command whitelist, upstream tools, dashboard
 session auth, dan seluruh admin response metadata belum dipindahkan.
 
-### Fase 3A — port tool catalog (implementasi parsial)
+### Fase 3A — port tool catalog (72 tools terdaftar; detail parity masih terbuka)
 
-**Tool yang sudah terdaftar dan memiliki handler Go:**
+**Contoh core tools yang sudah terdaftar dan memiliki handler Go (bukan daftar lengkap):**
 
 - Core/filesystem: `read`, `write`, `bash`, `find`, `grep`, `edit`, `fs_find`, `fs_grep`.
 - Project: `project_list`, `project_context`, `project_search`, `project_summary`, `project_handoff`, `project_todo`.
@@ -230,73 +230,73 @@ session auth, dan seluruh admin response metadata belum dipindahkan.
 - System: `system_info`, `hardware_info`, `capabilities`.
 - Brave: `brave_container_list`, `brave_container_new_tab`.
 
-Total: **29 tool names**. Schema dasar, exposure, permission, approval dan call logging lewat control-plane Go yang sama. `keyboard_*` dan `mouse_*` memakai ydotool sebagai backend utama Linux; wtype/xdotool hanya fallback saat ydotool tidak tersedia. Shortcut compositor dikirim sebagai key event asli, tanpa dispatcher Hyprland. Saved shortcut memakai tabel `keyboard_shortcuts` yang sudah ada dan saat dijalankan memeriksa policy `keyboard_shortcut` lagi.
+Total registry saat ini: **72 tool names** termasuk core/filesystem, project, desktop, system, Brave, browser extension, upstream, skills, tunnels, project memory, extended, sudo, dan GitHub. Schema dasar, exposure, permission, approval dan call logging lewat control-plane Go yang sama. `keyboard_*` dan `mouse_*` memakai ydotool sebagai backend utama Linux; wtype/xdotool hanya fallback saat ydotool tidak tersedia. Shortcut compositor dikirim sebagai key event asli, tanpa dispatcher Hyprland. Saved shortcut memakai tabel `keyboard_shortcuts` yang sudah ada dan saat dijalankan memeriksa policy `keyboard_shortcut` lagi.
 
-Project tools memakai tabel `projects`, `project_notes`, `project_todos`, `project_activity`, dan FTS5 yang sudah ada. Tidak ada migration baru. `project_memory` belum dipindahkan karena harus menjaga Brain journal, revision/conflict, secret redaction, dan event capture, bukan sekadar CRUD `brain_memory`.
+Project tools memakai tabel `projects`, `project_notes`, `project_todos`, `project_activity`, dan FTS5 yang sudah ada. Tidak ada migration baru. `project_memory` kemudian dipindahkan bersama Brain journal dan event capture; beberapa metadata/activity parity masih tertunda.
 
-**Belum dipindahkan:**
+**Gap parity tool catalog yang masih terbuka:**
 
-- Seluruh browser extension tools: `browser_tab_list`, `browser_tab_new`, `browser_tab_close`, `browser_done`, `browser_tab_select`, `browser_navigate`, `browser_snapshot`, `browser_inspect_dom`, `browser_click`, `browser_handle_dialog`, `browser_upload_file`, `browser_downloads`, `browser_hover`, `browser_drag`, `browser_type`, `browser_press_key`, `browser_screenshot`, `browser_scroll`, `browser_select_option`, `browser_wait_for`, `browser_get_text`, `browser_list_credentials`, `browser_fill_credential`, `browser_wait`. Go belum memiliki extension WebSocket/client manager dan credential integration.
-- Upstream MCP: dynamic tool discovery/cache, stdio/HTTP transports, auth secrets, reconnect lifecycle, dynamic prefixed tool registration, dan API management belum ada.
-- `project_memory`; `skill_list`, `skill_load`; `tunnel_list`, `tunnel_start`, `tunnel_stop`, `tunnel_status`; `sudo_exec`.
-- Extended tools: `glob`, `eval`, `context_notes`, `todo`, `wait`, `ast_grep`, `ast_edit`, `github`.
-- `window_list`/`window_active` saat ini memakai `hyprctl`; `screenshot` memakai `grim`. Ini belum parity lintas desktop/OS. Brave tab launch sudah ada, tetapi pengelompokan tab melalui extension belum ada.
-- Project tools sudah melakukan secret redaction pada summary, handoff, dan todo; tetapi belum membawa seluruh detail TypeScript: per-session folder tracking, Brain journal/capture, full skill context, automatic handoff notes, dashboard project events, dan parent/nested-repository link detection.
+- Browser extension tool transport, upstream MCP tools, `project_memory`, skills, tunnels, sudo, extended tools, dan GitHub tool sudah masuk registry Go (total 72). Detail batas protokol dan perilaku yang belum identik ada pada bagian berikutnya.
+- `window_list`/`window_active` masih memakai `hyprctl`; `screenshot` memakai `grim`. Dukungan desktop selain Hyprland/Linux dan adapter OS lain belum parity.
+- Project tools belum menyamai seluruh detail TypeScript: per-session folder tracking, seluruh dashboard project events, automatic handoff behavior, dan parent/nested-repository link detection.
 - `fs_grep` memakai ripgrep dengan no-follow dan output cap, tetapi belum menyamai seluruh pinned-descriptor traversal TypeScript.
 
 **Validasi kelompok:** unit tests mencakup schema/registration, input desktop dengan executable ydotool palsu, saved-shortcut CRUD pada SQLite sementara, project CRUD/search/handoff pada database sementara, window/app/screenshot memakai executable fixture, system snapshot, grep/find/edit, dan Brave container lookup/URL validation. Pengujian input tidak mengirim event ke desktop aktif; executable ydotool fixture digunakan agar aman dan deterministik.
 
-### Fase 4 — runtime OS, terminal, dan server collectors
+### Fase 3B — runtime OS, terminal, dan server collectors (baseline selesai; parity parsial)
 
-**Tujuan:** port lifecycle resource dan capability host dengan ownership serta
-cleanup yang benar.
+**Implementasi yang sudah tersedia:**
 
-Checklist:
+- [x] Process inventory dan protected-process stop policy melalui Server Mode.
+- [x] Terminal PTY/WebSocket dengan resize, input/output, snapshot, heartbeat, exit, cancellation, process-group cleanup, batas 64 session, buffer 256 KiB, dan idle cleanup 30 menit.
+- [x] Linux desktop keyboard/mouse menggunakan ydotool sebagai backend utama; wtype/xdotool fallback hanya jika ydotool tidak tersedia. Shortcut compositor dikirim sebagai key event asli, tanpa dispatcher Hyprland.
+- [x] Browser extension WebSocket/client manager dan 27 browser tools.
+- [x] Upstream MCP stdio/HTTP lifecycle dan dynamic tool registration.
+- [x] Tunnel lifecycle, skills, sudo command, project memory, extended tools, dan GitHub tool baseline.
+- [x] Server Mode Console API untuk systemd, PM2, Docker, Nginx, ports, logs, schedules, disk, firewall, certificates, processes, dan protected actions.
+- [x] Unit/integration tests untuk PTY, WebSocket, Server Mode, browser, upstream, project, desktop, dan command fixtures.
 
-- [ ] Port process registry, subprocess lifecycle, cancellation, timeout, output
-      limits, dan shutdown.
-- [ ] Port terminal PTY dan WebSocket streaming (rencana dependency PTY:
-      `creack/pty`); validasi backpressure, resize, exit status, dan cleanup.
-- [ ] Port desktop input per OS. Linux mengikuti keputusan satu backend ydotool
-      untuk keyboard dan mouse; jangan menghidupkan kembali dispatcher compositor.
-- [ ] Port screenshot, window/app discovery, dan capability OS dengan batas dukungan
-      platform yang eksplisit.
-- [ ] Port browser integration/proxy dan upstream MCP connection lifecycle sesuai
-      kontrak extension/agent yang sudah ada.
-- [ ] Port tunnel lifecycle, auth/OAuth, credentials vault, encryption, dan
-      permission-sensitive APIs.
-- [ ] Port Server Mode collectors: Docker, systemd, PM2, Nginx, ports, logs, serta
-      resource/system information. Collector tetap on-demand dan mengikuti batas
-      proses, stream, cache, dan output yang ada.
-- [ ] Uji resource cleanup, disconnect, cancellation, platform behavior, serta
-      batas RSS dan jumlah sesi.
+**Parity yang masih terbuka:** terminal sessions belum persisten lintas restart dan belum punya ownership terpisah per user; sudo-password privileged actions belum setara TypeScript; PM2/systemd metrics dan event-driven log streaming masih kurang lengkap; firewall mutation tidak diekspos; certificate stores distro-specific belum seluruhnya dipindai; Docker SSH/TLS contexts belum didukung; Nginx parser bukan grammar penuh; desktop screenshot/window/app discovery masih Linux/Hyprland-specific; tunnel readiness/stop completion dan upstream server-initiated MCP requests/notifications belum parity penuh. Lihat rincian pada bagian terminal, Server Mode, browser, dan upstream di bawah.
 
-**Kriteria selesai:** domain runtime yang dipindahkan memiliki parity dan regression
-coverage, termasuk shutdown serta kegagalan eksternal.
+### Fase 4 — CLI, release, instalasi, dan cutover
 
-### Fase 5 — CLI, release, instalasi, dan cutover
+**Tujuan:** menyediakan binary Go yang dapat dipasang dan diperbarui secara aman tanpa runtime Bun.
 
-**Tujuan:** membuat Go binary dapat didistribusikan dan dikelola dengan aman.
+Checklist implementasi:
 
-Checklist:
+- [x] CLI Go satu binary untuk `install`, `update`, `rollback`, `start`, `stop`, `restart`, `status`, `logs`, `uninstall`, `version`, dan `help`.
+- [x] Self-update mengambil GitHub latest stable release, memilih asset sesuai OS/arsitektur, memverifikasi entri SHA-256 tepat di `SHA256SUMS`, lalu menolak checksum hilang, duplikat, invalid, atau mismatch sebelum mengekstrak/menjalankan binary.
+- [x] Ekstraksi archive menolak path traversal, symlink, dan tipe entry tidak didukung; release metadata/tag/version divalidasi.
+- [x] Update mempertahankan config/data, menyimpan binary/UI/release metadata sebelumnya, mengganti binary secara atomic, dan menyediakan `toolsmith rollback`.
+- [x] Installer membuat `~/.toolsmith/{app,bin,config,data}`, symlink `~/.local/bin/toolsmith`, dan systemd user unit `toolsmith.service`; enable/start hanya dilakukan saat pengguna menjalankan install.
+- [x] Go config loader membaca YAML yang kompatibel dengan field config TypeScript utama dan mempertahankan prioritas environment variable di atas file.
+- [x] Release packaging cross-compile `linux/amd64`, `linux/arm64`, dan `android/arm64`; tiap archive berisi binary, static UI, release metadata, license/notice. GitHub workflow membangun dan menyertakan ydotool bundle pada dua archive Linux; local package run tanpa cross-compiler ydotool tidak menyertakannya.
+- [x] GitHub Actions release workflow membangun tiga target dan mengunggah archive plus satu `SHA256SUMS`; workflow hanya berjalan saat tag `v*` dipush. Pekerjaan lokal fase ini tidak membuat tag atau publish release.
+- [x] Unit tests untuk checksum valid/mismatch, path traversal, update terhadap fake local release, preservasi config/data, backup UI/binary, rollback, dan YAML config.
+- [ ] Uji clean install dan update pada host Linux/systemd nyata serta Android runtime. Cross-compile Android bukan klaim bahwa systemd installer mendukung Android.
+- [ ] Lengkapi parity CLI: nightly channel/fallback main, `setup-input`/ydotool daemon setup, `setup-token`, `reset-password`, legacy `.env` migration, dan interaksi desktop input optional.
+- [ ] Rehearse rollback terhadap instalasi disposable yang menjalankan service, termasuk kegagalan service start sesudah update.
+- [ ] Jalankan parity suite terhadap TypeScript dan observability gate sebelum cutover.
+- [ ] Cutover service hanya setelah persetujuan eksplisit; jangan restart production sebagai bagian otomatis dari build/test.
 
-- [ ] Port CLI install/update/start/stop/status/logs/uninstall dan konfigurasi.
-- [ ] Implementasikan self-update dengan verifikasi SHA-256 terhadap manifest
-      `SHA256SUMS`; jangan mengeksekusi artefak yang checksum-nya tidak cocok.
-- [ ] Auto-detect service manager yang didukung (systemd user/system dan platform
-      lain bila memang disediakan); jangan mengasumsikan systemd di semua OS.
-- [ ] Tambahkan GitHub Actions cross-compile untuk target OS/arsitektur yang
-      benar-benar didukung.
-- [ ] Paketkan UI static, migration files, license/notice, dan resource pendukung.
-- [ ] Verifikasi reproducibility, checksum, executable permission, upgrade path,
-      data preservation, dan uninstall behavior.
-- [ ] Jalankan parity suite terhadap implementasi TypeScript.
-- [ ] Siapkan rollout bertahap, backup, rollback, dan observability.
-- [ ] Cutover service hanya setelah persetujuan eksplisit; jangan restart production
-      sebagai bagian otomatis dari build/test.
+**Perintah CLI Go:**
 
-**Kriteria selesai:** release Go terverifikasi, upgrade/rollback terdokumentasi,
-dan cutover dilakukan secara eksplisit setelah semua gate terpenuhi.
+```sh
+toolsmith install
+toolsmith update
+toolsmith rollback
+toolsmith start | stop | restart | status | logs
+toolsmith uninstall              # mempertahankan config dan data
+toolsmith uninstall --purge      # menghapus seluruh ~/.toolsmith
+```
+
+`install.sh` adalah bootstrap Linux/systemd: menginisialisasi user manager/lingering seperti installer TypeScript, mengunduh archive target, memverifikasi `SHA256SUMS`, lalu menyerahkan instalasi ke `toolsmith install --bundle`. `toolsmith update` hanya mengambil stable release saat ini; nightly source fallback TypeScript belum dipindahkan. Android/arm64 hanya target build/package, bukan target installer systemd.
+
+**Rollback:** `toolsmith update` menyimpan binary lama sebagai `~/.toolsmith/bin/toolsmith-go.previous`, UI lama sebagai `~/.toolsmith/app/ui.previous`, dan metadata lama sebagai `release.json.previous`. `toolsmith rollback` menghentikan user service, memulihkan ketiganya, lalu memulai service. Config dan SQLite data tidak dipindahkan atau dimigrasikan oleh updater. Simpan backup eksternal sebelum cutover; jangan menganggap rollback binary dapat membatalkan perubahan skema/data yang dilakukan versi baru.
+
+**Cutover gate:** verifikasi build/test lintas target, checksum release, clean install/update/rollback pada host disposable, backup database, parity Console/browser/terminal, dan health/log observability. Saat cutover manual, hentikan runtime lama sesuai runbook, arahkan service/launcher ke binary Go, validasi `/health`, MCP, Console, browser extension, terminal, dan data. Jangan menjalankan dua runtime sebagai writer bersamaan pada data directory yang sama.
+
+**Kriteria selesai:** release Go terverifikasi dan alur install/update/rollback teruji pada host disposable; production cutover tetap merupakan tindakan terpisah yang memerlukan persetujuan eksplisit.
 
 ## Pemetaan modul TypeScript ke Go
 
@@ -384,6 +384,7 @@ go vet ./...
 make build-ui
 make build-go
 make build-migration
+make package-go-release VERSION=0.13.7 COMMIT=<sha>
 
 # Final repository hygiene
 git diff --check

@@ -1,0 +1,333 @@
+package cli
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestVerifySHA256SUMS(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "asset.tar.gz")
+	manifest := filepath.Join(dir, "SHA256SUMS")
+	payload := []byte("release payload")
+	if err := os.WriteFile(archive, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(payload)
+	if err := os.WriteFile(manifest, []byte(hex.EncodeToString(digest[:])+"  asset.tar.gz\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySHA256SUMS(manifest, archive, "asset.tar.gz"); err != nil {
+		t.Fatalf("valid manifest rejected: %v", err)
+	}
+	if err := os.WriteFile(manifest, []byte(strings.Repeat("0", 64)+"  asset.tar.gz\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySHA256SUMS(manifest, archive, "asset.tar.gz"); err == nil || !strings.Contains(err.Error(), "mismatch") {
+		t.Fatalf("tampered digest accepted: %v", err)
+	}
+}
+
+func TestExtractArchiveRejectsTraversal(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "bad.tar.gz")
+	file, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(file)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "../escape", Typeflag: tar.TypeReg, Mode: 0o600, Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tw.Write([]byte("x"))
+	_ = tw.Close()
+	_ = gz.Close()
+	_ = file.Close()
+	if err := extractArchive(archive, t.TempDir()); err == nil {
+		t.Fatal("archive path traversal was accepted")
+	}
+}
+
+func TestUpdateVerifiesReleaseAndPreservesConfig(t *testing.T) {
+	payload := releaseArchive(t, "0.13.7", "v0.13.7", "new-binary")
+	app, server, home, root := testReleaseApp(t, payload, false)
+	defer server.Close()
+	if err := app.update(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(app.binaryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new-binary" {
+		t.Fatalf("binary=%q", got)
+	}
+	previous, err := os.ReadFile(app.binaryPath() + ".previous")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(previous) != "old-binary" {
+		t.Fatalf("previous=%q", previous)
+	}
+	config, err := os.ReadFile(app.configFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(config) != "keep-this-config\n" {
+		t.Fatalf("config changed: %q", config)
+	}
+	ui, err := os.ReadFile(filepath.Join(app.appDir(), "ui", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(ui) != "new-ui" {
+		t.Fatalf("ui=%q", ui)
+	}
+	oldUI, err := os.ReadFile(filepath.Join(app.appDir(), "ui.previous", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(oldUI) != "old-ui" {
+		t.Fatalf("previous UI=%q", oldUI)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "toolsmith")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", serviceName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.rollback(); err != nil {
+		t.Fatalf("rollback failed: %v", err)
+	}
+	rolledBack, err := os.ReadFile(app.binaryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rolledBack) != "old-binary" {
+		t.Fatalf("rollback binary=%q", rolledBack)
+	}
+	rolledUI, err := os.ReadFile(filepath.Join(app.appDir(), "ui", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rolledUI) != "old-ui" {
+		t.Fatalf("rollback UI=%q", rolledUI)
+	}
+	metadata, err := os.ReadFile(filepath.Join(app.appDir(), "release.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(metadata), "0.13.6") {
+		t.Fatalf("rollback metadata=%q", metadata)
+	}
+}
+
+func TestUpdateRejectsChecksumBeforeReplacingBinary(t *testing.T) {
+	payload := releaseArchive(t, "0.13.7", "v0.13.7", "attacker-binary")
+	app, server, _, _ := testReleaseApp(t, payload, true)
+	defer server.Close()
+	if err := app.update(context.Background()); err == nil || !strings.Contains(err.Error(), "mismatch") {
+		t.Fatalf("expected checksum failure, got %v", err)
+	}
+	got, err := os.ReadFile(app.binaryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old-binary" {
+		t.Fatalf("installed binary changed after failed verification: %q", got)
+	}
+}
+
+func TestLoadConfigAndApplyConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(path, []byte("server:\n  host: 127.0.0.2\n  port: 48766\n  path: /mcp-go\nsecurity:\n  api_token: token-from-config\n  encryption_key: encryption-key-32-bytes-long-xxxx\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"MCP_HTTP_HOST", "MCP_HTTP_PORT", "MCP_HTTP_PATH", "TOOLSMITH_API_TOKEN", "TOOLSMITH_ENCRYPTION_KEY"} {
+		old, existed := os.LookupEnv(key)
+		_ = os.Unsetenv(key)
+		t.Cleanup(func() {
+			if existed {
+				_ = os.Setenv(key, old)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
+	}
+	t.Setenv("MCP_HTTP_HOST", "0.0.0.0")
+	if err := ApplyConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"MCP_HTTP_HOST": "0.0.0.0", "MCP_HTTP_PORT": "48766", "MCP_HTTP_PATH": "/mcp-go", "TOOLSMITH_API_TOKEN": "token-from-config"} {
+		if got := os.Getenv(key); got != want {
+			t.Errorf("%s=%q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestValidTag(t *testing.T) {
+	for _, tag := range []string{"v0.13.7", "v1.0.0"} {
+		if !validTag(tag) {
+			t.Errorf("valid tag rejected: %s", tag)
+		}
+	}
+	for _, tag := range []string{"main", "0.13.7", "v1.2", "v1.2.3-rc1", "v1.x.0"} {
+		if validTag(tag) {
+			t.Errorf("invalid tag accepted: %s", tag)
+		}
+	}
+}
+
+type testPayload struct {
+	archive     []byte
+	assetName   string
+	badChecksum bool
+}
+
+func releaseArchive(t *testing.T, version, ref, binary string) testPayload {
+	t.Helper()
+	asset := fmt.Sprintf("toolsmith_%s_linux_amd64.tar.gz", version)
+	var buffer bytes.Buffer
+	gz := gzip.NewWriter(&buffer)
+	tw := tar.NewWriter(gz)
+	entries := map[string]string{"toolsmith": binary, "ui/index.html": "new-ui", "release.json": fmt.Sprintf("{\"version\":%q,\"commit\":\"abcdef123456\",\"ref\":%q}\n", version, ref)}
+	for name, value := range entries {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(value))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return testPayload{archive: buffer.Bytes(), assetName: asset}
+}
+func testReleaseApp(t *testing.T, payload testPayload, badChecksum bool) (*App, *httptest.Server, string, string) {
+	t.Helper()
+	home := t.TempDir()
+	root := filepath.Join(home, ".toolsmith")
+	app := New(Options{Home: root, UserHome: home, SystemdRoot: filepath.Join(home, "systemd-running"), GOOS: "linux", GOARCH: "amd64", Systemctl: filepath.Join(home, "systemctl")})
+	if err := os.MkdirAll(app.binDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(app.appDir(), "ui"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(app.configDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.binaryPath(), []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app.appDir(), "ui", "index.html"), []byte("old-ui"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.configFile(), []byte("keep-this-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app.appDir(), "release.json"), []byte("{\"version\":\"0.13.6\",\"commit\":\"oldcommit\",\"ref\":\"v0.13.6\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(app.unitDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.unitPath(), []byte("[Service]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(app.opts.SystemdRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.opts.Systemctl, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(payload.archive)
+	sum := hex.EncodeToString(digest[:])
+	if badChecksum {
+		sum = strings.Repeat("0", 64)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/release":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(release{TagName: "v0.13.7", Assets: []releaseAsset{{Name: payload.assetName, URL: "http://" + r.Host + "/asset"}, {Name: "SHA256SUMS", URL: "http://" + r.Host + "/sums"}}})
+		case "/asset":
+			_, _ = w.Write(payload.archive)
+		case "/sums":
+			fmt.Fprintf(w, "%s  %s\n", sum, payload.assetName)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	app.opts.APIURL = server.URL + "/release"
+	app.opts.HTTPClient = server.Client()
+	return app, server, home, root
+}
+
+func TestInstallBundleCreatesUserServiceAndLauncher(t *testing.T) {
+	payload := releaseArchive(t, "0.13.7", "v0.13.7", "fresh-binary")
+	bundle := t.TempDir()
+	archivePath := filepath.Join(t.TempDir(), "release.tar.gz")
+	if err := os.WriteFile(archivePath, payload.archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractArchive(archivePath, bundle); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	t.Setenv("SHELL", "/bin/bash")
+	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, SystemdRoot: filepath.Join(home, "systemd-running"), GOOS: "linux", GOARCH: "amd64", Systemctl: filepath.Join(home, "systemctl")})
+	if err := os.MkdirAll(app.opts.SystemdRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.opts.Systemctl, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.installBundle(bundle); err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(app.binaryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(binary) != "fresh-binary" {
+		t.Fatalf("binary=%q", binary)
+	}
+	if _, err := os.Stat(app.unitPath()); err != nil {
+		t.Fatal(err)
+	}
+	pathConfig, err := os.ReadFile(filepath.Join(home, ".bashrc"))
+	if err != nil || !strings.Contains(string(pathConfig), "$HOME/.local/bin") {
+		t.Fatalf("PATH config=%q err=%v", pathConfig, err)
+	}
+	link := filepath.Join(home, ".local", "bin", "toolsmith")
+	if target, err := os.Readlink(link); err != nil || target != filepath.Join(app.binDir(), "toolsmith") {
+		t.Fatalf("launcher symlink=%q err=%v", target, err)
+	}
+	config, err := os.ReadFile(app.configFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(config), "api_token:") {
+		t.Fatalf("config missing api token: %s", config)
+	}
+}

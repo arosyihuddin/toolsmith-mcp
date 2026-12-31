@@ -1,0 +1,79 @@
+package mcp
+
+type ToolField struct {
+	Type        string   `json:"type"`
+	Description string   `json:"description,omitempty"`
+	Required    bool     `json:"required,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+	Minimum     *int     `json:"minimum,omitempty"`
+	Maximum     *int     `json:"maximum,omitempty"`
+	Default     any      `json:"default,omitempty"`
+}
+
+type Tool struct {
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	InputSchema map[string]any       `json:"inputSchema"`
+	Fields      map[string]ToolField `json:"-"`
+}
+
+func intPtr(v int) *int { return &v }
+
+func fieldSchema(fields map[string]ToolField) map[string]any {
+	properties := make(map[string]any, len(fields))
+	required := make([]string, 0)
+	for name, field := range fields {
+		property := map[string]any{"type": field.Type}
+		if field.Description != "" {
+			property["description"] = field.Description
+		}
+		if len(field.Enum) > 0 {
+			property["enum"] = field.Enum
+		}
+		if field.Minimum != nil {
+			property["minimum"] = *field.Minimum
+		}
+		if field.Maximum != nil {
+			property["maximum"] = *field.Maximum
+		}
+		if field.Default != nil {
+			property["default"] = field.Default
+		}
+		properties[name] = property
+		if field.Required {
+			required = append(required, name)
+		}
+	}
+	schema := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	return schema
+}
+
+func newTool(name, description string, fields map[string]ToolField) Tool {
+	return Tool{Name: name, Description: description, Fields: fields, InputSchema: fieldSchema(fields)}
+}
+
+func toolDefinitions() []Tool {
+	return []Tool{
+		newTool("read", "Read a UTF-8 text file by path. Supports start_line/end_line or a path suffix such as file.ts:10-20.", map[string]ToolField{
+			"path":       {Type: "string", Required: true, Description: "Absolute path or path relative to the configured workspace."},
+			"start_line": {Type: "integer", Minimum: intPtr(1)}, "end_line": {Type: "integer", Minimum: intPtr(1)},
+		}),
+		newTool("write", "Write UTF-8 text to a file by path. Creates parent directories.", map[string]ToolField{
+			"path": {Type: "string", Required: true}, "content": {Type: "string", Required: true},
+		}),
+		newTool("bash", "Run a shell command in the configured workspace. Mutating execution requires explicit Go backend opt-in until the shared approval control plane is ported.", map[string]ToolField{
+			"command": {Type: "string", Required: true}, "workdir": {Type: "string"},
+			"timeout_ms": {Type: "integer", Minimum: intPtr(100), Maximum: intPtr(120000), Default: 30000},
+		}),
+		newTool("fs_find", "Search files and directories by regular-expression pattern. Does not follow symbolic links.", map[string]ToolField{
+			"pattern": {Type: "string"}, "path": {Type: "string"},
+			"type":        {Type: "string", Enum: []string{"file", "directory", "both"}, Default: "both"},
+			"hidden":      {Type: "boolean", Default: false},
+			"max_results": {Type: "integer", Minimum: intPtr(1), Maximum: intPtr(1000), Default: 100},
+			"max_depth":   {Type: "integer", Minimum: intPtr(0)},
+		}),
+	}
+}

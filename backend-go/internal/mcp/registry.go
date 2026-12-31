@@ -1,0 +1,106 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"sort"
+)
+
+type Handler func(context.Context, map[string]any) (any, error)
+
+type Registry struct {
+	tools    map[string]Tool
+	handlers map[string]Handler
+}
+
+func NewRegistry() *Registry {
+	return &Registry{tools: make(map[string]Tool), handlers: make(map[string]Handler)}
+}
+
+func (r *Registry) Register(tool Tool, handler Handler) error {
+	if tool.Name == "" || handler == nil {
+		return fmt.Errorf("tool name and handler are required")
+	}
+	if _, exists := r.handlers[tool.Name]; exists {
+		return fmt.Errorf("tool already registered: %s", tool.Name)
+	}
+	r.tools[tool.Name], r.handlers[tool.Name] = tool, handler
+	return nil
+}
+
+func (r *Registry) List() []Tool {
+	out := make([]Tool, 0, len(r.tools))
+	for _, tool := range r.tools {
+		out = append(out, tool)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (r *Registry) Call(ctx context.Context, name string, args map[string]any) (any, error) {
+	handler, ok := r.handlers[name]
+	if !ok {
+		return nil, fmt.Errorf("unknown tool: %s", name)
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	if err := validateToolArguments(r.tools[name], args); err != nil {
+		return nil, err
+	}
+	return handler(ctx, args)
+}
+
+func validateToolArguments(tool Tool, args map[string]any) error {
+	for name, field := range tool.Fields {
+		value, exists := args[name]
+		if !exists {
+			if field.Required {
+				return fmt.Errorf("%s is required", name)
+			}
+			continue
+		}
+		valid := false
+		switch field.Type {
+		case "string":
+			_, valid = value.(string)
+		case "integer":
+			number, ok := value.(float64)
+			valid = ok && number == float64(int(number))
+			if valid && field.Minimum != nil && number < float64(*field.Minimum) {
+				return fmt.Errorf("%s must be at least %d", name, *field.Minimum)
+			}
+			if valid && field.Maximum != nil && number > float64(*field.Maximum) {
+				return fmt.Errorf("%s must be at most %d", name, *field.Maximum)
+			}
+		case "boolean":
+			_, valid = value.(bool)
+		default:
+			return fmt.Errorf("unsupported schema type %q for %s", field.Type, name)
+		}
+		if !valid {
+			return fmt.Errorf("%s must be %s", name, field.Type)
+		}
+		if len(field.Enum) > 0 {
+			text, ok := value.(string)
+			matched := false
+			if ok {
+				for _, choice := range field.Enum {
+					if text == choice {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				return fmt.Errorf("%s must be one of: %v", name, field.Enum)
+			}
+		}
+	}
+	for name := range args {
+		if _, ok := tool.Fields[name]; !ok {
+			return fmt.Errorf("unexpected argument: %s", name)
+		}
+	}
+	return nil
+}

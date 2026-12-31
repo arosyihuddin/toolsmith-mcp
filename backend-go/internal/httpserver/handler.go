@@ -6,21 +6,42 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	coremcp "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/mcp"
 )
 
 type healthResponse struct {
 	Status string `json:"status"`
 }
 
-// NewHandler creates the Phase 0 HTTP handler. uiDir is resolved relative to
-// the process working directory, matching the existing Toolsmith deployment.
+// NewHandler creates the HTTP handler for health, MCP and the internal SPA.
+// MCP authentication is fail-closed: TOOLSMITH_API_TOKEN must be configured.
 func NewHandler(uiDir string) http.Handler {
 	files := newStaticHandler(uiDir)
+	workspace := os.Getenv("TOOLSMITH_DEFAULT_CWD")
+	if workspace == "" {
+		workspace, _ = os.Getwd()
+	}
+	registry, registryErr := coremcp.RegisterCoreTools(coremcp.ToolConfig{
+		Workspace:  workspace,
+		AllowWrite: os.Getenv("TOOLSMITH_GO_ALLOW_WRITE") == "1",
+		AllowBash:  os.Getenv("TOOLSMITH_GO_ALLOW_BASH") == "1",
+	})
+	var mcpHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "MCP core tools unavailable", http.StatusServiceUnavailable)
+	})
+	if registryErr == nil {
+		mcpHandler = coremcp.NewServer(registry, os.Getenv("TOOLSMITH_API_TOKEN")).Handler()
+	}
+	mcpPath := os.Getenv("MCP_HTTP_PATH")
+	if mcpPath == "" || !strings.HasPrefix(mcpPath, "/") {
+		mcpPath = "/mcp"
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health)
+	mux.Handle(mcpPath, mcpHandler)
 	mux.Handle("/", files)
-
 	return mux
 }
 

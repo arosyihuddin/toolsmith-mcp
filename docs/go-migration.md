@@ -81,19 +81,33 @@ sebagai jalur vertikal pertama.
 
 Checklist:
 
-- [ ] Implementasikan framing/transport MCP STDIO dan HTTP sesuai kontrak yang
-      dipakai klien; dukung JSON-RPC 2.0 request, notification, response, error,
-      initialize, ping, tools/list, dan tools/call.
-- [ ] Definisikan representasi schema tool dan validasi input terpusat
-      (`ToolField`); jangan menyebar validasi per transport.
-- [ ] Port empat tool inti: `read`, `write`, `bash`, dan `fs_find`.
-- [ ] Terapkan filesystem confinement dengan primitive Linux `openat2` bila
-      tersedia, serta perilaku fallback yang eksplisit dan aman.
-- [ ] Pertahankan permission, exposure, approval, dan logging sebagai enforcement
-      server-side; jangan biarkan tool handler melewatinya.
-- [ ] Tambahkan regression tests untuk path traversal, symlink, race, permission,
-      schema, dan error JSON-RPC.
-- [ ] Bandingkan respons dan perilaku tool inti dengan implementasi TypeScript.
+- [x] Implementasikan subset endpoint MCP HTTP stateless pada `MCP_HTTP_PATH`
+      (default `/mcp`): JSON-RPC 2.0 POST request/notification, error, initialize,
+      ping, tools/list, dan tools/call. GET/SSE, session ID, dan STDIO belum
+      termasuk; parity penuh Streamable HTTP masih terbuka.
+- [x] Definisikan representasi schema tool (`ToolField`), JSON Schema, registry,
+      dan validasi input terpusat.
+- [x] Port jalur vertikal empat tool inti: `read`, `write`, `bash`, dan `fs_find`.
+- [x] Terapkan akses descriptor-relative Linux menggunakan `openat` per komponen,
+      `O_NOFOLLOW`, dan operasi rename relatif descriptor; ini padanan aman untuk
+      kebutuhan `RESOLVE_NO_SYMLINKS` tanpa dependency eksternal.
+- [ ] Integrasikan permission, exposure, approval, dan logging control-plane yang
+      sama dengan TypeScript. Sampai Fase 2, `write` dan `bash` fail-closed secara
+      default; hanya dapat diaktifkan eksplisit lewat env khusus Go untuk pengujian
+      lokal tepercaya. API token MCP wajib tersedia melalui environment.
+- [x] Tambahkan regression tests untuk symlink/path traversal, schema, tool calls,
+      timeout/output cap, auth, dan error/transport dasar. Race stress testing masih
+      perlu ditambahkan.
+- [ ] Lakukan parity penuh dengan implementasi TypeScript, termasuk session cwd,
+      approval, exposure state, logging, dan konfigurasi YAML.
+
+**Implementasi Fase 1 saat ini:** HTTP endpoint membaca `TOOLSMITH_API_TOKEN`,
+`TOOLSMITH_DEFAULT_CWD`, `MCP_HTTP_PATH`, `TOOLSMITH_GO_ALLOW_WRITE`, dan
+`TOOLSMITH_GO_ALLOW_BASH` dari environment. `write`/`bash` dinonaktifkan kecuali
+flag khusus bernilai `1`; flag ini bukan pengganti permission/approval control-plane.
+Akses file Linux menolak symlink pada setiap komponen path. Build non-Linux tetap
+compile tetapi operasi secure filesystem mengembalikan unsupported sampai backend
+platform masing-masing tersedia.
 
 **Kriteria selesai:** klien MCP dapat initialize dan menjalankan tool inti melalui
 Go; jalur yang ditolak oleh policy lama tetap ditolak.

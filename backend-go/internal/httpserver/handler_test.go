@@ -1,12 +1,16 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 )
 
 func TestHealthHandler(t *testing.T) {
@@ -164,5 +168,30 @@ func TestStaticHandlerDoesNotFallbackForMissingAsset(t *testing.T) {
 
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+}
+
+func TestStoreBackedRoutesAreMounted(t *testing.T) {
+	store, err := database.OpenPath(context.Background(), filepath.Join(t.TempDir(), "control-plane.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	t.Setenv("TOOLSMITH_API_TOKEN", "events-test-token")
+	handler := NewHandlerWithStore(t.TempDir(), store, events.New())
+
+	brain := httptest.NewRecorder()
+	handler.ServeHTTP(brain, httptest.NewRequest(http.MethodGet, "/brain/v1/watch", nil))
+	if brain.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("Brain watch GET status=%d, want 405", brain.Code)
+	}
+	if got := brain.Header().Get("Allow"); got != http.MethodPost {
+		t.Fatalf("Brain watch Allow=%q, want POST", got)
+	}
+
+	dashboard := httptest.NewRecorder()
+	handler.ServeHTTP(dashboard, httptest.NewRequest(http.MethodGet, "/api/events", nil))
+	if dashboard.Code != http.StatusUnauthorized {
+		t.Fatalf("dashboard event unauthenticated status=%d, want 401", dashboard.Code)
 	}
 }

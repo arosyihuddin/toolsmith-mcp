@@ -7,6 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/brainwatch"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/dashboardevents"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 	coremcp "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/mcp"
 )
 
@@ -17,6 +21,18 @@ type healthResponse struct {
 // NewHandler creates the HTTP handler for health, MCP and the internal SPA.
 // MCP authentication is fail-closed: TOOLSMITH_API_TOKEN must be configured.
 func NewHandler(uiDir string) http.Handler {
+	return newHandler(uiDir, nil, nil)
+}
+
+// NewHandlerWithStore adds the SQLite-backed Brain and dashboard event streams.
+func NewHandlerWithStore(uiDir string, store *database.Store, bus *events.Bus) http.Handler {
+	if bus == nil {
+		bus = events.New()
+	}
+	return newHandler(uiDir, store, bus)
+}
+
+func newHandler(uiDir string, store *database.Store, bus *events.Bus) http.Handler {
 	files := newStaticHandler(uiDir)
 	workspace := os.Getenv("TOOLSMITH_DEFAULT_CWD")
 	if workspace == "" {
@@ -41,6 +57,10 @@ func NewHandler(uiDir string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health)
 	mux.Handle(mcpPath, mcpHandler)
+	if store != nil && bus != nil {
+		mux.Handle("/brain/v1/watch", brainwatch.New(store, bus))
+		mux.Handle("/api/events", dashboardevents.New(store, bus, os.Getenv("TOOLSMITH_API_TOKEN")))
+	}
 	mux.Handle("/", files)
 	return mux
 }

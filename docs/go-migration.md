@@ -1,6 +1,6 @@
 # Go migration plan
 
-Status: **Fase 0 sedang dikerjakan**. Dokumen ini adalah rencana migrasi bertahap untuk
+Status: **Fase 2 sebagian diimplementasikan** (SQLite/FTS5 dan dua endpoint SSE dasar); parity backend belum tercapai. Dokumen ini adalah rencana migrasi bertahap untuk
 repository `toolsmith-mcp`; bukan pernyataan bahwa seluruh backend TypeScript sudah
 digantikan Go.
 
@@ -119,22 +119,59 @@ merusak data yang sudah ada.
 
 Checklist:
 
-- [ ] Port akses SQLite ke Go; rencana driver awal adalah
-      `modernc.org/sqlite` (pure Go), dengan FTS5 diverifikasi pada build/runtime.
-- [ ] Port schema, migration runner, transaksi, locking, dan query control-plane.
-- [ ] Pertahankan kompatibilitas file database, nama tabel/kolom, migration version,
-      indeks, dan data terenkripsi.
+- [x] Gunakan `modernc.org/sqlite` v1.64.0 (pure Go, tanpa CGO) melalui
+      `database/sql`; pool dibatasi satu koneksi dan PRAGMA WAL, foreign keys,
+      busy timeout, serta synchronous disetel saat startup.
+- [x] Embed migrasi SQL `0000`–`0008` dan `_journal.json` yang sama persis dengan
+      `src/control-plane/db/migrations`; runner mempertahankan timestamp `when`,
+      SHA-256 hash, dan tabel `__drizzle_migrations` milik Drizzle.
+- [x] Port repair khusus draft awal `0007_project_search` agar database lama
+      mendapat kolom `title`/`status`, FTS5 `state`, trigger, dan isi indeks tanpa
+      menghapus row Brain.
+- [x] Verifikasi FTS5 saat runtime: tokenizer `unicode61 remove_diacritics 2`,
+      trigger indeks memory/handoff/todo/summary, prefix multi-term, snippet, dan
+      ranking BM25.
+- [x] Implementasikan `/brain/v1/watch`: token replica di-hash SHA-256 dan
+      diverifikasi terhadap `brain_peers`, masa berlaku, link hub, brain, replica,
+      dan protocol; initial sequence watermark, notifikasi perubahan, heartbeat,
+      batas 64 watcher, revocation event, serta cleanup saat disconnect.
+- [x] Implementasikan baseline `/api/events`: `stream.ready`, `dashboard.snapshot`,
+      event bus (termasuk `brain.updated`) dan heartbeat; dilindungi Bearer token.
+- [x] Tambahkan shutdown signal untuk menutup subscriber SSE sebelum HTTP graceful
+      shutdown, sehingga koneksi stream tidak menahan server hidup.
 - [ ] Port tool catalog, exposure, permission, custom rules, approval state, dan
-      call logs.
-- [ ] Port API project/skills/credentials/upstream yang bergantung pada database.
-- [ ] Port Brain journal, hub/replica, dan SSE endpoints `/api/events` serta
-      `/brain/v1/watch`; jaga event ordering, reconnect, cursor, dan cleanup.
-- [ ] Uji FTS5, concurrency, crash recovery, migration upgrade, dan kompatibilitas
-      data dengan salinan database test.
+      call logs beserta enforcement yang sama dengan TypeScript.
+- [ ] Port API project/skills/credentials/upstream dan seluruh Brain journal,
+      hub/replica exchange, pairing, conflict resolution, dan scheduler.
+- [ ] Lengkapi dashboard SSE telemetry/process metrics serta `/api/events/watch`
+      topic collectors; saat ini snapshot approvals masih array kosong dan tidak
+      ada collectors.
+- [ ] Uji concurrency/stress, crash recovery, WAL recovery, data terenkripsi,
+      upgrade fixture database nyata yang disalin, dan rollback.
 - [ ] Rencanakan backup, cutover, dan rollback sebelum database produksi disentuh.
 
-**Kriteria selesai:** Go dapat membaca/menulis database uji yang kompatibel dan
-menyajikan kontrak control-plane/Brain yang lulus regression test.
+**Detail implementasi:** `backend-go/internal/database/migrations/` adalah salinan
+ter-embed dari migration TypeScript. Setiap migrasi baru harus ditambahkan di kedua
+lokasi dan journal harus tetap identik; hash dihitung atas byte SQL utuh seperti
+Drizzle. Data directory mengikuti `TOOLSMITH_DATA_DIR`; fallback Go adalah `./data`
+untuk `NODE_ENV=development`, `./.test-data` untuk `test`, dan `/var/lib/toolsmith`
+untuk mode lain. Database baru dibuat dengan mode file `0600`; file database lama
+mempertahankan permission yang sudah ada. Kompatibilitas lintas-runtime juga diuji:
+Bun membuat database dengan migrasi TypeScript, Go membuka/membaca row lama,
+menjalankan FTS5 atas indeks yang dibuat Bun, menulis row, lalu Bun membuka ulang
+file yang sama dan membaca row Go. Seluruh fixture berada di direktori sementara;
+tidak ada database produksi yang dibuka atau diubah.
+
+**Batas kompatibilitas saat ini:** SSE Brain watch sudah memiliki wire format dan
+autentikasi dasar TypeScript, tetapi belum ada operasi Go yang menulis Brain journal
+atau memanggil event bus dari write path; belum ada exchange/pairing/replica worker.
+`/api/events` hanya baseline event stream: tidak mengirim telemetry, process metrics,
+approval aktual, atau `watch.data` topic. Endpoint tersebut belum menggantikan
+seluruh dashboard event API.
+
+**Kriteria fase ini:** Go dapat membaca/menulis database sementara dengan skema dan
+migration journal kompatibel, FTS5 berfungsi, serta endpoint SSE dasar teruji tanpa
+menyentuh database produksi. Ini belum berarti parity control-plane/Brain selesai.
 
 ### Fase 3 — runtime OS, terminal, dan server collectors
 
@@ -232,7 +269,9 @@ abstraksi kosong.
 | Perbedaan kontrak MCP/JSON-RPC | Klien gagal initialize atau tool result berubah | Golden tests, protocol conformance, uji klien nyata |
 | Permission/approval terlewati saat port | Eksekusi tool tanpa izin | Satu enforcement boundary; test allow/deny untuk setiap tool |
 | Path traversal, symlink, TOCTOU | Akses file di luar workspace | openat2, descriptor-relative operations, race/security tests |
-| SQLite driver/FTS5 tidak kompatibel | Search atau database gagal | Verifikasi FTS5, migration tests, backup dan fixture database |
+| SQLite driver/FTS5 tidak kompatibel | Search atau database gagal | FTS5 dan migrasi diuji dengan modernc pada database sementara; tetap perlu fixture salinan DB versi lama, concurrency dan crash-recovery tests |
+| Salinan migrasi Go berbeda dari TypeScript | Go dan Bun mencatat versi/hash migrasi berbeda | File SQL dan journal saat ini disalin byte-identik; setiap migrasi mendatang wajib disinkronkan dan diuji hash/timestamp |
+| SSE Go belum parity penuh | Dashboard/replica kehilangan telemetry, collectors, atau recovery | Hanya `/brain/v1/watch` dan baseline `/api/events` yang dipindah; exchange, dashboard collectors, dan replica scheduler masih tertunda |
 | Enkripsi atau format config berubah | Data/secret lama tidak dapat dibaca | Port format secara byte-compatible; fixture lama; jangan rotasi key |
 | HTTP/SSE/WebSocket lifecycle berbeda | Session bocor, reconnect hilang, stream macet | Cancellation, backpressure, disconnect dan shutdown tests |
 | Perilaku OS tidak seragam | Fitur bekerja hanya di Linux atau berbeda antar platform | Build tags/adaptor OS dan matriks test per platform |

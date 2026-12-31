@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/httpserver"
 )
 
@@ -21,9 +23,32 @@ func main() {
 		address = defaultAddress
 	}
 
+	dataDir := os.Getenv("TOOLSMITH_DATA_DIR")
+	if dataDir == "" {
+		switch os.Getenv("NODE_ENV") {
+		case "development":
+			dataDir = "./data"
+		case "test":
+			dataDir = "./.test-data"
+		default:
+			dataDir = "/var/lib/toolsmith"
+		}
+	}
+	store, err := database.OpenDataDir(context.Background(), dataDir)
+	if err != nil {
+		log.Fatalf("SQLite initialization failed: %v", err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			log.Printf("SQLite close failed: %v", err)
+		}
+	}()
+
+	bus := events.New()
+	defer bus.Shutdown()
 	server := &http.Server{
 		Addr:              address,
-		Handler:           httpserver.NewHandler("dist/ui"),
+		Handler:           httpserver.NewHandlerWithStore("dist/ui", store, bus),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -39,10 +64,12 @@ func main() {
 
 	select {
 	case err := <-serverErrors:
+		bus.Shutdown()
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("HTTP server failed: %v", err)
 		}
 	case <-stop:
+		bus.Shutdown()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 

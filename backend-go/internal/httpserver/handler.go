@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -43,7 +44,12 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) http.Handl
 	if store != nil {
 		policies = controlplane.New(store.DB(), bus)
 	}
-	registry, registryErr := coremcp.RegisterCoreTools(coremcp.ToolConfig{Workspace: workspace})
+	registry, registryErr := coremcp.RegisterCoreTools(coremcp.ToolConfig{Workspace: workspace, DB: func() *sql.DB {
+		if store != nil {
+			return store.DB()
+		}
+		return nil
+	}(), Policy: policies})
 	var mcpHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "MCP core tools unavailable", http.StatusServiceUnavailable)
 	})
@@ -65,8 +71,15 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) http.Handl
 	if store != nil && bus != nil {
 		mux.Handle("/brain/v1/watch", brainwatch.New(store, bus))
 		mux.Handle("/api/events", dashboardevents.New(store, bus, os.Getenv("TOOLSMITH_API_TOKEN"), policies))
-		known := map[string]string{"read": "low", "write": "high", "bash": "high", "fs_find": "low"}
-		fields := map[string]map[string]bool{"read": {"path": true, "start_line": true, "end_line": true}, "write": {"path": true, "content": true}, "bash": {"command": true, "workdir": true, "timeout_ms": true}, "fs_find": {"pattern": true, "path": true, "type": true, "hidden": true, "max_results": true, "max_depth": true}}
+		known := map[string]string{}
+		fields := map[string]map[string]bool{}
+		for _, tool := range registry.List() {
+			known[tool.Name] = coremcp.Risk(tool.Name)
+			fields[tool.Name] = map[string]bool{}
+			for name := range tool.Fields {
+				fields[tool.Name][name] = true
+			}
+		}
 		mux.Handle("/api/", controlplane.NewAPI(policies, os.Getenv("TOOLSMITH_API_TOKEN"), known, fields))
 	}
 	mux.Handle("/", files)

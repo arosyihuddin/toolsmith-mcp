@@ -8,6 +8,9 @@ type ToolField struct {
 	Minimum     *int     `json:"minimum,omitempty"`
 	Maximum     *int     `json:"maximum,omitempty"`
 	Default     any      `json:"default,omitempty"`
+	ItemsType   string   `json:"-"`
+	ItemsEnum   []string `json:"-"`
+	MaxItems    *int     `json:"-"`
 }
 
 type Tool struct {
@@ -39,6 +42,16 @@ func fieldSchema(fields map[string]ToolField) map[string]any {
 		if field.Default != nil {
 			property["default"] = field.Default
 		}
+		if field.ItemsType != "" {
+			itemSchema := map[string]any{"type": field.ItemsType}
+			if len(field.ItemsEnum) > 0 {
+				itemSchema["enum"] = field.ItemsEnum
+			}
+			property["items"] = itemSchema
+		}
+		if field.MaxItems != nil {
+			property["maxItems"] = *field.MaxItems
+		}
 		properties[name] = property
 		if field.Required {
 			required = append(required, name)
@@ -64,7 +77,7 @@ func toolDefinitions() []Tool {
 		newTool("write", "Write UTF-8 text to a file by path. Creates parent directories.", map[string]ToolField{
 			"path": {Type: "string", Required: true}, "content": {Type: "string", Required: true},
 		}),
-		newTool("bash", "Run a shell command in the configured workspace. Mutating execution requires explicit Go backend opt-in until the shared approval control plane is ported.", map[string]ToolField{
+		newTool("bash", "Run a shell command in the configured workspace. Mutating execution is gated by the shared permission and approval control plane.", map[string]ToolField{
 			"command": {Type: "string", Required: true}, "workdir": {Type: "string"},
 			"timeout_ms": {Type: "integer", Minimum: intPtr(100), Maximum: intPtr(120000), Default: 30000},
 		}),

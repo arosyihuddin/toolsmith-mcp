@@ -86,6 +86,41 @@ func validateToolArguments(tool Tool, args map[string]any) error {
 			}
 		case "boolean":
 			_, valid = value.(bool)
+		case "array":
+			var items []any
+			if typed, ok := value.([]any); ok {
+				items = typed
+			} else if typed, ok := value.([]string); ok {
+				for _, item := range typed {
+					items = append(items, item)
+				}
+			} else {
+				return fmt.Errorf("%s must be an array", name)
+			}
+			valid = true
+			if field.MaxItems != nil && len(items) > *field.MaxItems {
+				return fmt.Errorf("%s must contain at most %d items", name, *field.MaxItems)
+			}
+			for _, item := range items {
+				if field.ItemsType == "string" {
+					text, ok := item.(string)
+					if !ok {
+						return fmt.Errorf("%s items must be strings", name)
+					}
+					if len(field.ItemsEnum) > 0 {
+						matched := false
+						for _, choice := range field.ItemsEnum {
+							if text == choice {
+								matched = true
+								break
+							}
+						}
+						if !matched {
+							return fmt.Errorf("%s contains unsupported item %q", name, text)
+						}
+					}
+				}
+			}
 		default:
 			return fmt.Errorf("unsupported schema type %q for %s", field.Type, name)
 		}

@@ -49,8 +49,8 @@ func TestMCPInitializeListAndCall(t *testing.T) {
 	if err := json.Unmarshal(list.Body.Bytes(), &listBody); err != nil {
 		t.Fatal(err)
 	}
-	if len(listBody.Result.Tools) != 4 {
-		t.Fatalf("expected 4 tools, got %d", len(listBody.Result.Tools))
+	if len(listBody.Result.Tools) != 29 {
+		t.Fatalf("expected 29 tools, got %d", len(listBody.Result.Tools))
 	}
 	read := call(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"path":"go.mod"}}}`)
 	if read.Code != 200 {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,11 +17,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/securefs"
 )
 
 type ToolConfig struct {
 	Workspace string
+	DB        *sql.DB
+	Policy    *controlplane.Manager
 }
 
 func RegisterCoreTools(config ToolConfig) (*Registry, error) {
@@ -40,8 +44,77 @@ func RegisterCoreTools(config ToolConfig) (*Registry, error) {
 		func(ctx context.Context, args map[string]any) (any, error) { return bashTool(ctx, config, args) },
 		func(ctx context.Context, args map[string]any) (any, error) { return findTool(ctx, config, args) },
 	}
-	for i, def := range defs {
-		if err := registry.Register(def, handlers[i]); err != nil {
+	defs = append(defs, grepToolDefinition())
+	handlers = append(handlers, func(ctx context.Context, args map[string]any) (any, error) { return grepTool(ctx, config, args) })
+	defs = append(defs, newTool("find", "Find files and directories from the supplied path.", map[string]ToolField{"pattern": {Type: "string"}, "path": {Type: "string"}, "type": {Type: "string", Enum: []string{"file", "directory", "both"}, Default: "both"}, "hidden": {Type: "boolean", Default: false}, "max_results": {Type: "integer", Minimum: intPtr(1), Maximum: intPtr(1000), Default: 100}, "max_depth": {Type: "integer", Minimum: intPtr(0)}}))
+	defs = append(defs, newTool("grep", "Search file contents from the supplied path using ripgrep.", map[string]ToolField{"pattern": {Type: "string", Required: true}, "path": {Type: "string"}, "glob": {Type: "string"}, "hidden": {Type: "boolean", Default: false}, "max_results": {Type: "integer", Minimum: intPtr(1), Maximum: intPtr(1000), Default: 100}, "max_depth": {Type: "integer", Minimum: intPtr(0)}, "fixed_strings": {Type: "boolean", Default: false}}))
+	defs = append(defs, editToolDefinition())
+	handlers = append(handlers,
+		func(ctx context.Context, args map[string]any) (any, error) { return findTool(ctx, config, args) },
+		func(ctx context.Context, args map[string]any) (any, error) { return grepTool(ctx, config, args) },
+		func(ctx context.Context, args map[string]any) (any, error) { return editTool(ctx, config, args) },
+	)
+	defs = append(defs, computerToolDefinitions()...)
+	defs = append(defs, projectToolDefinitions()...)
+	defs = append(defs, desktopToolDefinitions()...)
+	defs = append(defs, systemToolDefinitions()...)
+	defs = append(defs, braveToolDefinitions()...)
+	handlers = append(handlers,
+		func(ctx context.Context, args map[string]any) (any, error) { return keyboardTypeTool(ctx, args) },
+		func(ctx context.Context, args map[string]any) (any, error) { return keyboardShortcutTool(ctx, args) },
+		func(ctx context.Context, args map[string]any) (any, error) { return mouseMoveTool(ctx, args) },
+		func(ctx context.Context, args map[string]any) (any, error) { return mouseClickTool(ctx, args) },
+		func(ctx context.Context, args map[string]any) (any, error) { return mouseScrollTool(ctx, args) },
+		func(ctx context.Context, args map[string]any) (any, error) {
+			return savedShortcutTool(ctx, config, args)
+		},
+	)
+	for i, handler := range handlers {
+		if err := registry.Register(defs[i], handler); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range []string{"project_list", "project_context", "project_search", "project_summary", "project_handoff", "project_todo"} {
+		toolName := name
+		if err := registry.Register(toolDefinitionByName(defs, toolName), func(ctx context.Context, args map[string]any) (any, error) {
+			args["__tool"] = toolName
+			return projectTool(ctx, config, args)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range []string{"window_list", "window_active", "app_list", "screenshot"} {
+		toolName := name
+		var handler Handler
+		switch toolName {
+		case "window_list":
+			handler = func(ctx context.Context, _ map[string]any) (any, error) { return windowListTool(ctx) }
+		case "window_active":
+			handler = func(ctx context.Context, _ map[string]any) (any, error) { return windowActiveTool(ctx) }
+		case "app_list":
+			handler = func(ctx context.Context, args map[string]any) (any, error) { return appListTool(ctx, args) }
+		case "screenshot":
+			handler = func(ctx context.Context, args map[string]any) (any, error) { return screenshotTool(ctx, config, args) }
+		}
+		if err := registry.Register(toolDefinitionByName(defs, toolName), handler); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range []string{"system_info", "hardware_info", "capabilities"} {
+		toolName := name
+		if err := registry.Register(toolDefinitionByName(defs, toolName), func(ctx context.Context, _ map[string]any) (any, error) { return systemTool(ctx, toolName) }); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range []string{"brave_container_list", "brave_container_new_tab"} {
+		toolName := name
+		var handler Handler
+		if toolName == "brave_container_list" {
+			handler = func(ctx context.Context, _ map[string]any) (any, error) { return braveContainerListTool(ctx) }
+		} else {
+			handler = braveNewTabTool
+		}
+		if err := registry.Register(toolDefinitionByName(defs, toolName), handler); err != nil {
 			return nil, err
 		}
 	}
@@ -376,4 +449,13 @@ func findTool(ctx context.Context, config ToolConfig, args map[string]any) (any,
 		return nil, err
 	}
 	return map[string]any{"results": results, "count": len(results), "truncated": truncated}, nil
+}
+
+func toolDefinitionByName(defs []Tool, name string) Tool {
+	for _, tool := range defs {
+		if tool.Name == name {
+			return tool
+		}
+	}
+	return Tool{}
 }

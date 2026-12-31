@@ -164,9 +164,11 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	s.writeRPC(w, id, result, rpcErr)
 }
 
+func Risk(name string) string { return toolRisk(name) }
+
 func toolRisk(name string) string {
 	switch name {
-	case "read", "fs_find":
+	case "read", "find", "grep", "fs_find", "fs_grep", "system_info", "hardware_info", "capabilities", "window_list", "window_active", "app_list", "screenshot", "brave_container_list":
 		return "low"
 	case "bash", "write":
 		return "high"

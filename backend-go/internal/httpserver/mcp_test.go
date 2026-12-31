@@ -50,8 +50,8 @@ func TestMCPRouteInitializeToolsListAndRead(t *testing.T) {
 	if err := json.Unmarshal(list.Body.Bytes(), &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Result.Tools) != 4 {
-		t.Fatalf("expected 4 tools, got %d: %s", len(listed.Result.Tools), list.Body.String())
+	if len(listed.Result.Tools) != 29 {
+		t.Fatalf("expected 29 tools, got %d: %s", len(listed.Result.Tools), list.Body.String())
 	}
 
 	read := request(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"path":"sample.txt"}}}`)

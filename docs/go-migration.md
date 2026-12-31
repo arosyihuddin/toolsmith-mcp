@@ -1,6 +1,6 @@
 # Go migration plan
 
-Status: **Fase 2 sebagian diimplementasikan** (SQLite/FTS5 dan dua endpoint SSE dasar); parity backend belum tercapai. Dokumen ini adalah rencana migrasi bertahap untuk
+Status: **Fase 3 diimplementasikan sebagian**: MCP/control-plane dan sebagian tool catalog sudah berjalan di Go; parity backend belum tercapai. Dokumen ini adalah rencana migrasi bertahap untuk
 repository `toolsmith-mcp`; bukan pernyataan bahwa seluruh backend TypeScript sudah
 digantikan Go.
 
@@ -193,7 +193,7 @@ Checklist:
       belum terdaftar di Go MCP registry.
 - [x] Port custom-rule v1: all/any, allow/require_approval/block, fallback action,
       tool.name/tool.risk/args paths, operators equals/contains/prefix/suffix/numeric,
-      exists, in/not_in, serta validasi field terhadap schema empat core tools.
+      exists, in/not_in, serta validasi field terhadap schema tool yang terdaftar.
 - [x] Enforce exposure saat `tools/list` dan `tools/call`; perubahan exposure/permission
       tersedia melalui API control-plane.
 - [x] Port approval lifecycle: pending, approve, deny, expire (10 menit), cancel saat
@@ -214,13 +214,37 @@ Checklist:
 `/api/approvals/:id/approve|deny`, `/api/approvals/clear`, dan `/api/tool-calls`.
 Semua memakai Bearer `TOOLSMITH_API_TOKEN`. Approval state sama seperti TypeScript
 masih in-memory; tool config, permission group, dan call logs tetap tersimpan di
-SQLite yang sudah ada. Custom-rule conditions divalidasi terhadap schema tool inti.
+SQLite yang sudah ada. Custom-rule conditions divalidasi terhadap schema seluruh tool yang terdaftar.
 
-**Batas parity:** tool catalog Go baru berisi `read`, `write`, `bash`, `fs_find`;
-policy default keyboard/mouse/Brave sudah disiapkan tetapi implementasi tool belum
-ada. `/api/tool-calls` saat ini hanya mengembalikan 50 terbaru, belum ada filtering
+**Batas parity:** tool catalog Go telah diperluas sebagian; daftar dan gap terkini dirinci di bawah. `/api/tool-calls` saat ini hanya mengembalikan 50 terbaru, belum ada filtering
 atau pagination. Bulk settings, root-command whitelist, upstream tools, dashboard
 session auth, dan seluruh admin response metadata belum dipindahkan.
+
+### Fase 3A — port tool catalog (implementasi parsial)
+
+**Tool yang sudah terdaftar dan memiliki handler Go:**
+
+- Core/filesystem: `read`, `write`, `bash`, `find`, `grep`, `edit`, `fs_find`, `fs_grep`.
+- Project: `project_list`, `project_context`, `project_search`, `project_summary`, `project_handoff`, `project_todo`.
+- Desktop: `keyboard_type`, `keyboard_shortcut`, `mouse_move`, `mouse_click`, `mouse_scroll`, `shortcut`, `window_list`, `window_active`, `app_list`, `screenshot`.
+- System: `system_info`, `hardware_info`, `capabilities`.
+- Brave: `brave_container_list`, `brave_container_new_tab`.
+
+Total: **29 tool names**. Schema dasar, exposure, permission, approval dan call logging lewat control-plane Go yang sama. `keyboard_*` dan `mouse_*` memakai ydotool sebagai backend utama Linux; wtype/xdotool hanya fallback saat ydotool tidak tersedia. Shortcut compositor dikirim sebagai key event asli, tanpa dispatcher Hyprland. Saved shortcut memakai tabel `keyboard_shortcuts` yang sudah ada dan saat dijalankan memeriksa policy `keyboard_shortcut` lagi.
+
+Project tools memakai tabel `projects`, `project_notes`, `project_todos`, `project_activity`, dan FTS5 yang sudah ada. Tidak ada migration baru. `project_memory` belum dipindahkan karena harus menjaga Brain journal, revision/conflict, secret redaction, dan event capture, bukan sekadar CRUD `brain_memory`.
+
+**Belum dipindahkan:**
+
+- Seluruh browser extension tools: `browser_tab_list`, `browser_tab_new`, `browser_tab_close`, `browser_done`, `browser_tab_select`, `browser_navigate`, `browser_snapshot`, `browser_inspect_dom`, `browser_click`, `browser_handle_dialog`, `browser_upload_file`, `browser_downloads`, `browser_hover`, `browser_drag`, `browser_type`, `browser_press_key`, `browser_screenshot`, `browser_scroll`, `browser_select_option`, `browser_wait_for`, `browser_get_text`, `browser_list_credentials`, `browser_fill_credential`, `browser_wait`. Go belum memiliki extension WebSocket/client manager dan credential integration.
+- Upstream MCP: dynamic tool discovery/cache, stdio/HTTP transports, auth secrets, reconnect lifecycle, dynamic prefixed tool registration, dan API management belum ada.
+- `project_memory`; `skill_list`, `skill_load`; `tunnel_list`, `tunnel_start`, `tunnel_stop`, `tunnel_status`; `sudo_exec`.
+- Extended tools: `glob`, `eval`, `context_notes`, `todo`, `wait`, `ast_grep`, `ast_edit`, `github`.
+- `window_list`/`window_active` saat ini memakai `hyprctl`; `screenshot` memakai `grim`. Ini belum parity lintas desktop/OS. Brave tab launch sudah ada, tetapi pengelompokan tab melalui extension belum ada.
+- Project tools sudah melakukan secret redaction pada summary, handoff, dan todo; tetapi belum membawa seluruh detail TypeScript: per-session folder tracking, Brain journal/capture, full skill context, automatic handoff notes, dashboard project events, dan parent/nested-repository link detection.
+- `fs_grep` memakai ripgrep dengan no-follow dan output cap, tetapi belum menyamai seluruh pinned-descriptor traversal TypeScript.
+
+**Validasi kelompok:** unit tests mencakup schema/registration, input desktop dengan executable ydotool palsu, saved-shortcut CRUD pada SQLite sementara, project CRUD/search/handoff pada database sementara, window/app/screenshot memakai executable fixture, system snapshot, grep/find/edit, dan Brave container lookup/URL validation. Pengujian input tidak mengirim event ke desktop aktif; executable ydotool fixture digunakan agar aman dan deterministik.
 
 ### Fase 4 — runtime OS, terminal, dan server collectors
 

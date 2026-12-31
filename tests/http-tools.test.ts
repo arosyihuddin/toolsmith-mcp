@@ -37,7 +37,7 @@ const browserTools = [
   "browser_list_credentials", "browser_fill_credential", "browser_done",
 ] as const;
 
-const projectTools = ["project_context", "project_memory", "project_search", "project_summary", "project_handoff", "project_todo", "skill_list", "skill_load"] as const;
+const projectTools = ["project_list", "project_context", "project_memory", "project_search", "project_summary", "project_handoff", "project_todo", "skill_list", "skill_load"] as const;
 
 async function waitForServer() {
   for (let i = 0; i < 100; i++) {

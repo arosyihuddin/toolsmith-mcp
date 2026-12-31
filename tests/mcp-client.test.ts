@@ -70,7 +70,7 @@ test("tells every client the project workflow on initialize", async () => {
   const { client, transport } = await createClient();
   try {
     const instructions = client.getInstructions() ?? "";
-    for (const tool of ["project_context", "project_todo", "project_memory", "project_handoff"]) expect(instructions).toContain(tool);
+    for (const tool of ["project_list", "project_context", "project_todo", "project_memory", "project_handoff"]) expect(instructions).toContain(tool);
     expect(instructions).toContain("browser_inspect_dom");
     expect(instructions).toContain("Do not inspect the DOM on healthy flows");
     expect(instructions).toContain("do not blindly retry");

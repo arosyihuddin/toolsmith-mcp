@@ -6,7 +6,7 @@ import { context, search, writeMemory, memoryInput } from "../../brain/local";
 import type { Kind } from "../../brain/journal";
 import { agentName } from "../../projects/agent";
 import {
-  addNote, addTodo, deleteTodo, ensureProject, getProject, listActivity, listNotes, listTodos,
+  addNote, addTodo, deleteTodo, ensureProject, getProject, listActivity, listNotes, listProjects, listTodos,
   readRepoDocs, recordContextAction, updateProject, updateTodo, type TodoStatus,
 } from "../../projects/store";
 import { SEARCH_KINDS, searchProject, type SearchKind } from "../../projects/search";
@@ -52,6 +52,18 @@ export function registerProjectTools(server: McpServer) {
   const fallbackWarning = (fallback: boolean) => fallback
     ? "No path was provided and no active folder is set for this session, so this fell back to the default workspace project. Pass path: \"/absolute/path/to/project\" (or call project_context / project_todo with path once in this session) to target the right project."
     : undefined;
+
+  registerExposedTool(server, "project_list", {
+    description: "List every project registered in Toolsmith, including its project ID, name, and absolute filesystem path. This is read-only and does not register or modify projects.",
+    inputSchema: {},
+    annotations: { ...readOnce, idempotentHint: true },
+  }, async () => result({
+    projects: listProjects().map((project) => ({
+      id: project.id,
+      name: project.name,
+      path: project.root,
+    })),
+  }));
 
   registerExposedTool(server, "project_context", {
     description:

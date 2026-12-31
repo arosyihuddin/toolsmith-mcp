@@ -190,6 +190,7 @@ const staticTools: Omit<
   ],
   ["wait", "Agent Workflow", "low", "Wait for a bounded duration."],
   ["todo", "Agent Workflow", "medium", "Manage a session-scoped task list."],
+  ["project_list", "Agent Workflow", "low", "List registered projects and their absolute filesystem paths."],
   ["project_context", "Agent Workflow", "low", "Read the shared project context left by previous agents: summary, AGENTS.md/CLAUDE.md, handoffs, todos."],
   ["project_memory", "Agent Workflow", "medium", "Search or save project decisions and knowledge."],
   ["project_search", "Agent Workflow", "low", "Full-text search over project decisions, knowledge, handoffs, todos and summary."],

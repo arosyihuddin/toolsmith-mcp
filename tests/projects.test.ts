@@ -186,9 +186,19 @@ describe("shared project context across agents", () => {
     await agent.close();
   }, 30_000);
 
+  test("project_list returns registered projects and absolute paths without registering the default workspace", async () => {
+    const agent = await client("project-list-test");
+    const listed = await call(agent, "project_list", {});
+    expect(listed.projects).toEqual([
+      expect.objectContaining({ name: repo.split("/").pop(), path: repo }),
+    ]);
+    expect(listed.projects[0].id).toBeTruthy();
+    await agent.close();
+  });
+
   test("project tools are allowed by default", async () => {
     const tools = await (await api("/api/tools")).json() as { tools: { name: string; permission: string }[] };
-    for (const name of ["project_context", "project_summary", "project_handoff", "project_todo", "project_memory", "project_search"]) {
+    for (const name of ["project_list", "project_context", "project_summary", "project_handoff", "project_todo", "project_memory", "project_search"]) {
       expect(tools.tools.find((t) => t.name === name)?.permission).toBe("always_allow");
     }
   });

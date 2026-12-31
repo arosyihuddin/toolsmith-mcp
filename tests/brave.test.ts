@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildBraveLaunchArgs, findBraveBinary, findBraveContainer, listBraveContainers } from "../src/modules/brave/containers";
+import { openBraveContainerTabGrouped } from "../src/modules/mcp/tools/brave";
 
 const temporary: string[] = [];
 function configHome() {
@@ -67,5 +68,87 @@ describe("Brave containers", () => {
       "https://example.com/a?x=1&y=two",
     ]);
     expect(() => buildBraveLaunchArgs("Personal", "javascript:alert(1)")).toThrow("Only http");
+  });
+});
+
+describe("Brave container tab grouping", () => {
+  const launch = async (_container: string, url: string) => ({
+    binary: "/usr/bin/brave-origin",
+    args: ["--container=Personal", new URL(url).href],
+    pid: 123,
+  });
+  const noSleep = async () => {};
+
+  test("groups the one new tab matching the URL, ignoring a pre-existing user tab with the same URL", async () => {
+    const lists = [
+      [{ tabId: 1, url: "https://example.com/" }],
+      [{ tabId: 1, url: "https://example.com/" }],
+      [
+        { tabId: 1, url: "https://example.com/" },
+        { tabId: 2, url: "https://example.com/" },
+      ],
+    ];
+    const grouped: number[] = [];
+    const dispatch = async (method: string, params: Record<string, unknown>) => {
+      if (method === "tabs.list") return lists.shift() ?? lists[lists.length - 1];
+      if (method === "tabs.group") {
+        grouped.push(params.tabId as number);
+        return { tabId: params.tabId, grouped: true, groupId: 77 };
+      }
+      throw new Error(`unexpected ${method}`);
+    };
+    const opened = await openBraveContainerTabGrouped("Personal", "https://example.com", {
+      launch, dispatch, sleep: noSleep, pollMs: 1, timeoutMs: 1000,
+    });
+    expect(opened.grouped).toBe(true);
+    expect(opened.tabId).toBe(2);
+    expect(opened.groupId).toBe(77);
+    expect(grouped).toEqual([2]);
+  });
+
+  test("still opens the tab and reports grouped:false when the extension is not connected", async () => {
+    let launched = false;
+    const opened = await openBraveContainerTabGrouped("Personal", "https://example.com/", {
+      launch: async (container, url) => { launched = true; return launch(container, url); },
+      dispatch: async () => { throw new Error("No browser extension is connected."); },
+      sleep: noSleep,
+    });
+    expect(launched).toBe(true);
+    expect(opened.grouped).toBe(false);
+    expect(opened.groupReason).toContain("not connected");
+  });
+
+  test("groups none when several new tabs match the URL", async () => {
+    let calls = 0;
+    const dispatch = async (method: string) => {
+      if (method === "tabs.group") throw new Error("must not group");
+      calls += 1;
+      return calls === 1
+        ? []
+        : [
+            { tabId: 2, url: "https://example.com/" },
+            { tabId: 3, url: "https://example.com/" },
+          ];
+    };
+    const opened = await openBraveContainerTabGrouped("Personal", "https://example.com/", {
+      launch, dispatch, sleep: noSleep, pollMs: 1, timeoutMs: 1000,
+    });
+    expect(opened.grouped).toBe(false);
+    expect(opened.groupReason).toContain("Several new tabs");
+  });
+
+  test("reports the extension reason when grouping is refused, e.g. groupTabs off", async () => {
+    let calls = 0;
+    const dispatch = async (method: string) => {
+      if (method === "tabs.group") return { tabId: 2, grouped: false, reason: "Pengaturan groupTabs mati." };
+      calls += 1;
+      return calls === 1 ? [] : [{ tabId: 2, url: "https://example.com/" }];
+    };
+    const opened = await openBraveContainerTabGrouped("Personal", "https://example.com/", {
+      launch, dispatch, sleep: noSleep, pollMs: 1, timeoutMs: 1000,
+    });
+    expect(opened.grouped).toBe(false);
+    expect(opened.tabId).toBe(2);
+    expect(opened.groupReason).toContain("groupTabs");
   });
 });

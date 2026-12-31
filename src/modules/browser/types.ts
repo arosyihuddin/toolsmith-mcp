@@ -10,6 +10,7 @@
 export type BrowserMethod =
   | "tabs.list"
   | "tabs.new"
+  | "tabs.group"
   | "tabs.close"
   | "tabs.select"
   | "navigate"

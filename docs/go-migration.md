@@ -98,9 +98,9 @@ Checklist:
 - [x] Tambahkan regression tests untuk symlink/path traversal, schema, tool calls,
       timeout/output cap, auth, dan error/transport dasar. Race stress testing masih
       perlu ditambahkan.
-- [ ] Lengkapi parity tool runtime: per-session cwd, seluruh tool catalog dan
-      upstream tools, serta konfigurasi YAML. Approval/exposure/logging baseline
-      sudah terpasang untuk empat tool inti.
+- [x] Port tool catalog inti dan browser/agent tools (72 static tools), plus
+      dynamic upstream tools; konfigurasi YAML dasar juga tersedia. Per-session
+      cwd dan beberapa konfigurasi/runtime semantics masih memiliki gap parity.
 
 **Implementasi Go saat ini:** HTTP endpoint membaca `TOOLSMITH_API_TOKEN`,
 `TOOLSMITH_DEFAULT_CWD`, dan `MCP_HTTP_PATH` dari environment. API control-plane
@@ -108,9 +108,9 @@ minimal tersedia pada `/api/tools`, `/api/tools/:name`, `/api/tools/sections/:se
 `/api/approvals`, `/api/approvals/:id/approve|deny`, `/api/approvals/clear`, dan
 `/api/tool-calls`. Semua endpoint memakai Bearer API token. Approval menunggu maksimal
 10 menit, mendukung cancel request, dan riwayat selesai dibatasi 200 item di memory.
-Approval dan call-log changes juga mem-publish dashboard events. `/api/tools` hanya
-menampilkan empat core tools; `/api/tool-calls` saat ini mengembalikan 50 log terbaru
-tanpa filter/pagination. Custom rule validation mengecek field args terhadap schema
+Approval dan call-log changes juga mem-publish dashboard events. `/api/tools` menampilkan
+72 tool statis plus tool upstream yang sedang aktif; `/api/tool-calls` saat ini
+mengembalikan 50 log terbaru tanpa filter/pagination. Custom rule validation mengecek field args terhadap schema
 empat tool inti. Akses file Linux menolak symlink pada setiap komponen path. Build non-Linux tetap
 compile tetapi operasi secure filesystem mengembalikan unsupported sampai backend
 platform masing-masing tersedia.
@@ -189,8 +189,8 @@ Checklist:
       dan `custom`; default per tool, section (`read_only`, `edit_delete`, `other`),
       per-tool override, reset override, dan always-ask `browser_upload_file`.
 - [x] Pertahankan default `always_allow` untuk tool workflow, `keyboard_*`, `mouse_*`,
-      `brave_container_list`, dan `brave_container_new_tab`. Tool selain empat core
-      belum terdaftar di Go MCP registry.
+      `brave_container_list`, dan `brave_container_new_tab`; registry Go mencakup
+      72 native tools dan tool upstream dinamis.
 - [x] Port custom-rule v1: all/any, allow/require_approval/block, fallback action,
       tool.name/tool.risk/args paths, operators equals/contains/prefix/suffix/numeric,
       exists, in/not_in, serta validasi field terhadap schema tool yang terdaftar.
@@ -209,7 +209,7 @@ Checklist:
 - [ ] Lengkapi bulk tool API, seluruh catalog/upstream policy, log filtering/search/
       pagination, session-scoped policy/cwd, dan kompatibilitas autentikasi dashboard.
 
-**API Go saat ini:** `/api/tools`, `/api/tools/:name`,
+**API Go saat ini:** `/api/tools` (72 native tools ditambah upstream aktif), `/api/tools/:name`,
 `/api/tools/sections/:section/permission`, `/api/approvals`,
 `/api/approvals/:id/approve|deny`, `/api/approvals/clear`, dan `/api/tool-calls`.
 Semua memakai Bearer `TOOLSMITH_API_TOKEN`. Approval state sama seperti TypeScript
@@ -297,6 +297,103 @@ toolsmith uninstall --purge      # menghapus seluruh ~/.toolsmith
 **Cutover gate:** verifikasi build/test lintas target, checksum release, clean install/update/rollback pada host disposable, backup database, parity Console/browser/terminal, dan health/log observability. Saat cutover manual, hentikan runtime lama sesuai runbook, arahkan service/launcher ke binary Go, validasi `/health`, MCP, Console, browser extension, terminal, dan data. Jangan menjalankan dua runtime sebagai writer bersamaan pada data directory yang sama.
 
 **Kriteria selesai:** release Go terverifikasi dan alur install/update/rollback teruji pada host disposable; production cutover tetap merupakan tindakan terpisah yang memerlukan persetujuan eksplisit.
+
+## Validasi parity akhir (31 Desember 2026)
+
+Validasi runtime dilakukan terhadap binary Go yang dibangun dari branch `go-migration`
+HEAD `259372f`, pada port `127.0.0.1:48791`, workspace dan SQLite database baru di
+`/tmp`. Tidak ada data directory, database, service, atau konfigurasi production yang
+dibuka. Server dihentikan setelah pengujian.
+
+### Hasil runtime Go
+
+| Area | Hasil | Bukti pengujian |
+|---|---|---|
+| HTTP health | PASS | `GET /health` mengembalikan 200 dan `status: ok`. |
+| Console SPA | PASS (serving) | Root SPA mengembalikan HTML 200; static asset/fallback dilayani oleh handler Go. Ini bukan pengujian seluruh interaksi dashboard. |
+| MCP initialize | PASS | JSON-RPC 2.0 initialize berhasil. |
+| MCP tools/list | PASS | 72 native tools; saat fake upstream aktif hasil menjadi 73 termasuk satu tool upstream. |
+| MCP tools/call read | PASS | Membaca fixture yang dibuat khusus di workspace sementara. |
+| MCP tools/call system_info | PASS | Menghasilkan system snapshot. |
+| Approval flow | PASS | `write` tertahan pada pending approval, approval endpoint menyetujui, write berjalan, lalu read mengonfirmasi hasil. |
+| Fake upstream stdio | PASS | Fake MCP server melakukan initialize, tools/list, dan `fake__echo` tools/call melalui proses child terisolasi. |
+| Terminal PTY | PASS | API create, WebSocket snapshot, input, output, resize, dan DELETE cleanup. |
+
+### Perbandingan catalog TypeScript dan Go
+
+Perbandingan AST pada `src/modules/mcp/tools/*.ts` menemukan 69 nama yang diregistrasikan
+langsung melalui `registerExposedTool`, ditambah tiga nama browser (`browser_back`,
+`browser_forward`, `browser_reload`) yang diregistrasikan melalui loop dinamis. Total
+TypeScript adalah 72. Himpunan nama TypeScript dan 72 nama native Go sama; tidak ada
+nama native yang hilang atau ekstra. Tool upstream tidak masuk hitungan statis karena
+bergantung pada server yang dikonfigurasi dan aktif.
+
+### Extension dan upstream eksternal
+
+- Extension unit tests: **56 pass, 0 fail**.
+- Live extension pada browser profile terisolasi: **tidak dijalankan**. Chrome/Chromium
+  tidak tersedia pada host ini; Firefox tersedia tetapi manifest extension memakai
+  Manifest V3 `background.service_worker`, sehingga Firefox bukan target valid untuk
+  acceptance test extension Chromium. Tidak ada extension production yang disentuh.
+- Fake upstream stdio: **PASS** pada server Go yang sedang berjalan.
+- Upstream sungguhan: **tidak diuji**. Tidak ada upstream non-production yang disediakan
+  untuk sesi ini; `npx`/`npm` juga tidak tersedia untuk menjalankan fixture package
+  Sequential Thinking. Tidak menggunakan credential atau konfigurasi upstream production.
+
+### Validasi build dan test
+
+- `gofmt`: PASS.
+- `go vet ./...`: PASS.
+- `go test ./...`: PASS.
+- `make build-go`: PASS.
+- `bun run build:ui`: PASS (ada warning Svelte non-blocking pada `usernameInput`).
+- `bun run typecheck`: PASS.
+- Extension `bun test`: PASS, 56 tests.
+- TypeScript `bun test`: **345 pass, 6 skip, 0 fail** pada 56 file ketika
+  `upstream-sequential-thinking.test.ts` dikecualikan karena `npx`/`npm` tidak tersedia;
+  GitHub auth-status test memakai stub `gh` lokal, bukan akun GitHub sungguhan. Enam
+  FigCraft integration tests tetap skip karena upstream FigCraft tidak dikonfigurasi.
+  Dua ekspektasi jumlah tool upstream yang stale telah diperbaiki menjadi 75 (72 native
+  + 3 fake upstream) dan 72 setelah upstream dihapus. Real Sequential Thinking dan
+  GitHub auth masih perlu diuji dengan dependency/credential yang sesuai.
+
+### Sisa parity yang belum selesai
+
+1. MCP transport Go masih subset HTTP stateless: belum ada Streamable HTTP session,
+   GET/SSE, STDIO server transport, `Mcp-Session-Id` lifecycle, dan notifikasi
+   `tools/list_changed` setara SDK. Header session yang dikirim client belum menjadi
+   session manager penuh.
+2. Dashboard/control-plane API belum parity penuh: bulk settings, autentikasi dashboard
+   yang mengikuti session/cookie TypeScript, approval history persisten, call-log
+   filter/search/pagination, dan telemetry/topic collectors masih terbatas.
+3. Brain: wire endpoint `/brain/v1/watch` tersedia, tetapi hub/replica pairing,
+   journal exchange, conflict resolution, scheduler, dan event capture write path
+   belum dipindahkan sepenuhnya.
+4. Terminal: session in-memory hilang saat restart dan belum punya ownership terpisah
+   per user; shell lifecycle/command scope juga bergantung pada kemampuan host.
+5. Browser: protocol dan 27 tool terdaftar, tetapi live extension belum diuji dalam
+   sesi ini; perilaku aktual tetap bergantung pada versi extension dan browser.
+6. Upstream: fake stdio telah diuji; upstream sungguhan belum diuji. Server-initiated
+   MCP requests/notifications, dynamic capability negotiation, dan seluruh detail
+   reconnect/session semantics belum parity penuh.
+7. Server Mode: PM2/systemd metrics dan log streaming belum lengkap; firewall mutation
+   tidak diekspos; certificate stores distro-specific belum seluruhnya dipindai;
+   Docker SSH/TLS contexts belum didukung; parser Nginx bukan grammar penuh.
+8. Desktop/OS: screenshot/window/app discovery masih Linux/Hyprland-specific; adapter
+   Windows/macOS belum tersedia. CLI `setup-input`/ydotool daemon + uinput permission,
+   `setup-token`, `reset-password`, nightly fallback, dan legacy `.env` migration
+   masih tertunda.
+9. CLI release: clean install/update/rollback pada host systemd disposable belum
+   direhearse end-to-end; cross-build Android tidak berarti installer systemd Android
+   didukung. CI ydotool cross-build/bundling masih perlu diverifikasi pada runner.
+10. Filesystem: `fs_grep` memakai ripgrep no-follow dan output cap, tetapi belum
+    menyamai seluruh pinned-descriptor traversal TypeScript.
+
+**Kesimpulan:** katalog statis Go sudah cocok dengan TypeScript (72/72), dan jalur
+runtime inti yang diuji pada lingkungan sementara berhasil. Ini belum membuktikan
+full parity atau kesiapan cutover production. Extension live, upstream sungguhan,
+full TypeScript test suite dengan dependency eksternal, serta beberapa API/transport
+parity di atas tetap menjadi acceptance gate.
 
 ## Pemetaan modul TypeScript ke Go
 

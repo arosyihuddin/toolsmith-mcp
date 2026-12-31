@@ -15,6 +15,8 @@ import (
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 	coremcp "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/mcp"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/servermode"
+	terminalclient "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/terminal"
 )
 
 type healthResponse struct {
@@ -32,6 +34,7 @@ type ApplicationHandler struct {
 	handler  http.Handler
 	browser  *browserclient.Manager
 	upstream *coremcp.UpstreamLifecycle
+	terminal *terminalclient.Manager
 }
 
 func (h *ApplicationHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +46,9 @@ func (h *ApplicationHandler) Close() {
 	}
 	if h.upstream != nil {
 		h.upstream.Close()
+	}
+	if h.terminal != nil {
+		h.terminal.DisposeAll()
 	}
 	coremcp.CloseTunnels()
 }
@@ -66,6 +72,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 		db = store.DB()
 	}
 	browserManager := browserclient.NewManager(os.Getenv("TOOLSMITH_API_TOKEN"), db)
+	terminalManager := terminalclient.NewManager(os.Getenv("TOOLSMITH_API_TOKEN"))
 	upstreamManager := coremcp.NewUpstreamManager(db)
 	if store != nil {
 		policies = controlplane.New(store.DB(), bus)
@@ -94,7 +101,13 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health)
 	mux.Handle("/browser/ws", browserManager)
+	mux.HandleFunc("/api/terminal/socket", terminalManager.ServeSocket)
+	mux.HandleFunc("/api/terminals", terminalManager.ServeAPI)
+	mux.HandleFunc("/api/terminals/", terminalManager.ServeAPI)
 	mux.Handle(mcpPath, mcpHandler)
+	if store != nil {
+		mux.Handle("/api/server/", servermode.New(store.DB(), os.Getenv("TOOLSMITH_API_TOKEN")))
+	}
 	if store != nil && bus != nil {
 		mux.Handle("/brain/v1/watch", brainwatch.New(store, bus))
 		mux.Handle("/api/events", dashboardevents.New(store, bus, os.Getenv("TOOLSMITH_API_TOKEN"), policies))
@@ -110,7 +123,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 		mux.Handle("/api/", controlplane.NewAPI(policies, os.Getenv("TOOLSMITH_API_TOKEN"), known, fields))
 	}
 	mux.Handle("/", files)
-	return &ApplicationHandler{handler: mux, browser: browserManager, upstream: upstreamManager}
+	return &ApplicationHandler{handler: mux, browser: browserManager, upstream: upstreamManager, terminal: terminalManager}
 }
 
 func health(w http.ResponseWriter, r *http.Request) {

@@ -88,9 +88,9 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 	})
 	if registryErr == nil {
 		if policies != nil {
-			mcpHandler = coremcp.NewServer(registry, os.Getenv("TOOLSMITH_API_TOKEN"), policies).Handler()
+			mcpHandler = coremcp.NewServerWithOAuthDB(registry, os.Getenv("TOOLSMITH_API_TOKEN"), db, policies).Handler()
 		} else {
-			mcpHandler = coremcp.NewServer(registry, os.Getenv("TOOLSMITH_API_TOKEN")).Handler()
+			mcpHandler = coremcp.NewServerWithOAuthDB(registry, os.Getenv("TOOLSMITH_API_TOKEN"), db).Handler()
 		}
 	}
 	mcpPath := os.Getenv("MCP_HTTP_PATH")

@@ -100,8 +100,8 @@ func (s *Store) DB() *sql.DB { return s.db }
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// Migrate applies the same SQL files, timestamps and SHA-256 hashes as the
-// TypeScript Drizzle migrator. Existing __drizzle_migrations rows are reused.
+// Migrate applies the versioned SQL files and timestamps from the embedded
+// migration journal. Existing __drizzle_migrations rows are reused.
 func (s *Store) Migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS __drizzle_migrations (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -288,7 +288,7 @@ func (s *Store) CountToolCallsToday(ctx context.Context) (int64, error) {
 	return s.CountToolCallsAt(ctx, time.Now())
 }
 
-// CountToolCallsAt follows the TypeScript dashboard's Asia/Jakarta day boundary.
+// CountToolCallsAt follows the dashboard's Asia/Jakarta day boundary.
 func (s *Store) CountToolCallsAt(ctx context.Context, now time.Time) (int64, error) {
 	jakarta := time.FixedZone("Asia/Jakarta", 7*60*60)
 	local := now.In(jakarta)

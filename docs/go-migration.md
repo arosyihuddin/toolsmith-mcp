@@ -1,50 +1,34 @@
-# Go migration plan
+# Go migration and parity notes
 
-Status: **Fase 0–3 selesai sebagai baseline implementasi; Fase 4 CLI/release sudah diimplementasikan dan validasi lokal lulus; clean install pada host systemd nyata masih menjadi gate sebelum cutover.** Backend Go mendaftarkan 72 tool, terminal PTY, Server Mode, dan CLI installer/updater. Sejumlah parity detail tetap dicatat eksplisit di bawah; penyelesaian fase bukan klaim bahwa seluruh perilaku TypeScript sudah identik. Dokumen ini adalah rencana migrasi bertahap untuk
-repository `toolsmith-mcp`; bukan pernyataan bahwa seluruh backend TypeScript sudah
-digantikan Go.
+Status: **Go is the only backend implementation in this branch.** The retired
+Bun/TypeScript server source, CLI, tests and backend dependencies have been
+removed. `src/ui/` remains as the internal SvelteKit SPA and is built separately
+to `dist/ui/`; Bun is a UI build-time dependency only, never a server runtime.
 
-## Tujuan dan batas migrasi
-
-- Mengganti runtime backend Toolsmith dari Bun/TypeScript ke Go secara bertahap.
-- Mempertahankan kontrak MCP, HTTP API, konfigurasi, data pengguna, permission,
-  approval, dan lifecycle resource.
-- Tetap menggunakan `src/ui/` sebagai internal SvelteKit SPA. Ini **bukan**
-  repository frontend Toolsmith Console terpisah (`toolsmith-console`).
-- Menghindari dua runtime permanen setelah cutover: TypeScript tetap menjadi
-  baseline pembanding selama migrasi, lalu dipensiunkan setelah parity dan rollback
-  tervalidasi.
-- Tidak mengubah database produksi, deployment, service aktif, atau data pengguna
-  hanya untuk menyelesaikan fase implementasi.
+The Go backend registers 72 native tools and includes the MCP HTTP handler,
+control-plane, terminal PTY, Server Mode and Go CLI/release packaging. This does
+not mean every historical TypeScript behavior has full parity; the remaining
+gaps are listed below. Production services, production databases and user data
+must not be modified as part of local migration validation.
 
 ## Struktur dan build saat ini
 
-Backend lama berada di `src/`, dengan domain di `src/modules/`, infrastruktur
-control-plane di `src/control-plane/`, serta composition root di `src/app.ts`
-dan `src/index.ts`.
+- Backend Go: `backend-go/` (`cmd/toolsmith` and `internal/*`).
+- Internal UI: `src/ui/`, built by Vite + SvelteKit `adapter-static` to
+  `dist/ui/`, with fallback `200.html`.
+- Runtime binary: `dist/toolsmith-go`; it serves the static UI and does not
+  execute Bun or TypeScript.
+- `package.json` and `bun.lock` contain only the dependencies and scripts needed
+  to build/check the internal UI. They are not backend package manifests.
 
-Internal UI berada di `src/ui/` dan dibangun oleh Vite + SvelteKit
-`@sveltejs/adapter-static`. Konfigurasi sekarang menulis halaman dan asset ke
-`dist/ui/`, dengan fallback bernama `200.html`. Jangan mengubah nama fallback
-tanpa memperbarui handler Go dan menguji hasil build nyata.
+Commands:
 
-Perintah build yang ada tetap dipertahankan:
-
-- `bun run build:ui` — hanya membangun UI ke `dist/ui/`.
-- `bun run build` / `make build` — build server Bun/TypeScript yang sekarang,
-  termasuk UI dan salinan migration SQL ke `dist/migrations/`.
-
-Perintah tambahan untuk migrasi:
-
-- `make build-ui` — alias eksplisit untuk build internal SPA.
-- `make build-go` — menjalankan `scripts/build-go.sh`, menghasilkan
-  `dist/toolsmith-go` dari module `backend-go/`.
-- `make build-migration` — menjalankan build UI lalu build Go.
-- `GO=/path/to/go make build-go` — memilih binary Go tertentu.
-
-Target Go sengaja tidak dimasukkan ke target `build` lama agar workflow Bun yang
-ada tetap dapat dijalankan di mesin yang belum memasang Go. Semua output berada
-di `dist/` yang sudah di-ignore Git.
+- `make build-ui` — build only the internal static SPA.
+- `make build-go` — build the Go backend to `dist/toolsmith-go`.
+- `make build-migration` — build UI and Go backend.
+- `cd backend-go && go test ./... && go vet ./...` — validate Go code.
+- `make package-go-release VERSION=x.y.z COMMIT=<sha>` — create local Go release
+  archives; this does not publish or deploy them.
 
 ## Rencana fase 0–4
 
@@ -63,7 +47,7 @@ Checklist:
       untuk output adapter-static saat ini.
 - [x] Tambahkan unit test health, static asset, dan fallback SPA.
 - [x] Tambahkan target Makefile untuk build UI, build Go, dan build keduanya.
-- [x] Tambahkan script build Go yang tidak mengubah build TypeScript lama.
+- [x] Tambahkan script build Go dan pisahkan build UI static.
 - [x] Dokumentasikan peta modul, fase, risiko, dan checklist migrasi.
 - [x] Jalankan `gofmt` dan `go test ./...` setelah Go tersedia.
 - [x] Jalankan `make build-ui` dan periksa output UI hasil build (`dist/ui/200.html` dan asset tersedia).
@@ -155,24 +139,24 @@ Checklist:
 - [ ] Rencanakan backup, cutover, dan rollback sebelum database produksi disentuh.
 
 **Detail implementasi:** `backend-go/internal/database/migrations/` adalah salinan
-ter-embed dari migration TypeScript. Setiap migrasi baru harus ditambahkan di kedua
+ter-embed sebagai SQL migration yang kompatibel dengan database lama. Setiap migrasi baru harus ditambahkan di kedua
 lokasi dan journal harus tetap identik; hash dihitung atas byte SQL utuh seperti
 Drizzle. Data directory mengikuti `TOOLSMITH_DATA_DIR`; fallback Go adalah `./data`
 untuk `NODE_ENV=development`, `./.test-data` untuk `test`, dan `/var/lib/toolsmith`
 untuk mode lain. Database baru dibuat dengan mode file `0600`; file database lama
 mempertahankan permission yang sudah ada. Kompatibilitas lintas-runtime juga diuji:
-Bun membuat database dengan migrasi TypeScript, Go membuka/membaca row lama,
-menjalankan FTS5 atas indeks yang dibuat Bun, menulis row, lalu Bun membuka ulang
+Database yang sudah ada menggunakan journal migration lama; Go membuka/membaca row,
+menjalankan FTS5 atas indeks yang sudah ada, dan menulis row dengan skema kompatibel
 file yang sama dan membaca row Go. Seluruh fixture berada di direktori sementara;
 tidak ada database produksi yang dibuka atau diubah.
 
 **Batas kompatibilitas saat ini:** SSE Brain watch sudah memiliki wire format dan
-autentikasi dasar TypeScript, tetapi belum ada operasi Go yang menulis Brain journal
+autentikasi dasar sebelumnya, tetapi belum ada operasi Go yang menulis Brain journal
 atau memanggil event bus dari write path; belum ada exchange/pairing/replica worker.
 `/api/events` masih baseline event stream: tidak mengirim telemetry, process metrics,
 atau `watch.data` topic. Endpoint tersebut belum menggantikan seluruh dashboard event API.
 Control-plane juga belum menyediakan bulk tool API, tool catalog lengkap, log search/filter/pagination,
-atau persistent approval history (approval state TypeScript juga in-memory).
+atau persistent approval history (approval state masih in-memory).
 
 **Kriteria fase ini:** Go dapat membaca/menulis database sementara dengan skema dan
 migration journal kompatibel, FTS5 berfungsi, serta endpoint SSE dasar teruji tanpa
@@ -180,7 +164,7 @@ menyentuh database produksi. Ini belum berarti parity control-plane/Brain selesa
 
 ### Fase 3 — control-plane permissions, approvals, dan call logs
 
-**Tujuan:** pindahkan policy enforcement TypeScript ke Go agar semua tool mutatif
+**Tujuan:** memusatkan policy enforcement di Go agar semua tool mutatif
 menggunakan permission store yang sama, bukan env opt-in sementara.
 
 Checklist:
@@ -212,7 +196,7 @@ Checklist:
 **API Go saat ini:** `/api/tools` (72 native tools ditambah upstream aktif), `/api/tools/:name`,
 `/api/tools/sections/:section/permission`, `/api/approvals`,
 `/api/approvals/:id/approve|deny`, `/api/approvals/clear`, dan `/api/tool-calls`.
-Semua memakai Bearer `TOOLSMITH_API_TOKEN`. Approval state sama seperti TypeScript
+Semua memakai Bearer `TOOLSMITH_API_TOKEN`. Approval state mengikuti kontrak kompatibilitas yang diperlukan
 masih in-memory; tool config, permission group, dan call logs tetap tersimpan di
 SQLite yang sudah ada. Custom-rule conditions divalidasi terhadap schema seluruh tool yang terdaftar.
 
@@ -238,8 +222,8 @@ Project tools memakai tabel `projects`, `project_notes`, `project_todos`, `proje
 
 - Browser extension tool transport, upstream MCP tools, `project_memory`, skills, tunnels, sudo, extended tools, dan GitHub tool sudah masuk registry Go (total 72). Detail batas protokol dan perilaku yang belum identik ada pada bagian berikutnya.
 - `window_list`/`window_active` masih memakai `hyprctl`; `screenshot` memakai `grim`. Dukungan desktop selain Hyprland/Linux dan adapter OS lain belum parity.
-- Project tools belum menyamai seluruh detail TypeScript: per-session folder tracking, seluruh dashboard project events, automatic handoff behavior, dan parent/nested-repository link detection.
-- `fs_grep` memakai ripgrep dengan no-follow dan output cap, tetapi belum menyamai seluruh pinned-descriptor traversal TypeScript.
+- Project tools belum menyamai seluruh detail implementasi sebelumnya: per-session folder tracking, seluruh dashboard project events, automatic handoff behavior, dan parent/nested-repository link detection.
+- `fs_grep` memakai ripgrep dengan no-follow dan output cap, tetapi belum menyamai seluruh pinned-descriptor traversal sebelumnya.
 
 **Validasi kelompok:** unit tests mencakup schema/registration, input desktop dengan executable ydotool palsu, saved-shortcut CRUD pada SQLite sementara, project CRUD/search/handoff pada database sementara, window/app/screenshot memakai executable fixture, system snapshot, grep/find/edit, dan Brave container lookup/URL validation. Pengujian input tidak mengirim event ke desktop aktif; executable ydotool fixture digunakan agar aman dan deterministik.
 
@@ -256,7 +240,7 @@ Project tools memakai tabel `projects`, `project_notes`, `project_todos`, `proje
 - [x] Server Mode Console API untuk systemd, PM2, Docker, Nginx, ports, logs, schedules, disk, firewall, certificates, processes, dan protected actions.
 - [x] Unit/integration tests untuk PTY, WebSocket, Server Mode, browser, upstream, project, desktop, dan command fixtures.
 
-**Parity yang masih terbuka:** terminal sessions belum persisten lintas restart dan belum punya ownership terpisah per user; sudo-password privileged actions belum setara TypeScript; PM2/systemd metrics dan event-driven log streaming masih kurang lengkap; firewall mutation tidak diekspos; certificate stores distro-specific belum seluruhnya dipindai; Docker SSH/TLS contexts belum didukung; Nginx parser bukan grammar penuh; desktop screenshot/window/app discovery masih Linux/Hyprland-specific; tunnel readiness/stop completion dan upstream server-initiated MCP requests/notifications belum parity penuh. Lihat rincian pada bagian terminal, Server Mode, browser, dan upstream di bawah.
+**Parity yang masih terbuka:** terminal sessions belum persisten lintas restart dan belum punya ownership terpisah per user; sudo-password privileged actions belum tersedia; PM2/systemd metrics dan event-driven log streaming masih kurang lengkap; firewall mutation tidak diekspos; certificate stores distro-specific belum seluruhnya dipindai; Docker SSH/TLS contexts belum didukung; Nginx parser bukan grammar penuh; desktop screenshot/window/app discovery masih Linux/Hyprland-specific; tunnel readiness/stop completion dan upstream server-initiated MCP requests/notifications belum parity penuh. Lihat rincian pada bagian terminal, Server Mode, browser, dan upstream di bawah.
 
 ### Fase 4 — CLI, release, instalasi, dan cutover
 
@@ -269,14 +253,14 @@ Checklist implementasi:
 - [x] Ekstraksi archive menolak path traversal, symlink, dan tipe entry tidak didukung; release metadata/tag/version divalidasi.
 - [x] Update mempertahankan config/data, menyimpan binary/UI/release metadata sebelumnya, mengganti binary secara atomic, dan menyediakan `toolsmith rollback`.
 - [x] Installer membuat `~/.toolsmith/{app,bin,config,data}`, symlink `~/.local/bin/toolsmith`, dan systemd user unit `toolsmith.service`; enable/start hanya dilakukan saat pengguna menjalankan install.
-- [x] Go config loader membaca YAML yang kompatibel dengan field config TypeScript utama dan mempertahankan prioritas environment variable di atas file.
+- [x] Go config loader membaca YAML yang kompatibel dengan field konfigurasi utama dan mempertahankan prioritas environment variable di atas file.
 - [x] Release packaging cross-compile `linux/amd64`, `linux/arm64`, dan `android/arm64`; tiap archive berisi binary, static UI, release metadata, license/notice. GitHub workflow membangun dan menyertakan ydotool bundle pada dua archive Linux; local package run tanpa cross-compiler ydotool tidak menyertakannya.
 - [x] GitHub Actions release workflow membangun tiga target dan mengunggah archive plus satu `SHA256SUMS`; workflow hanya berjalan saat tag `v*` dipush. Pekerjaan lokal fase ini tidak membuat tag atau publish release.
 - [x] Unit tests untuk checksum valid/mismatch, path traversal, update terhadap fake local release, preservasi config/data, backup UI/binary, rollback, dan YAML config.
 - [ ] Uji clean install dan update pada host Linux/systemd nyata serta Android runtime. Cross-compile Android bukan klaim bahwa systemd installer mendukung Android.
 - [ ] Lengkapi parity CLI: nightly channel/fallback main, `setup-input`/ydotool daemon setup, `setup-token`, `reset-password`, legacy `.env` migration, dan interaksi desktop input optional.
 - [ ] Rehearse rollback terhadap instalasi disposable yang menjalankan service, termasuk kegagalan service start sesudah update.
-- [ ] Jalankan parity suite terhadap TypeScript dan observability gate sebelum cutover.
+- [ ] Jalankan acceptance suite Go dan observability gate sebelum deployment production.
 - [ ] Cutover service hanya setelah persetujuan eksplisit; jangan restart production sebagai bagian otomatis dari build/test.
 
 **Perintah CLI Go:**
@@ -290,7 +274,7 @@ toolsmith uninstall              # mempertahankan config dan data
 toolsmith uninstall --purge      # menghapus seluruh ~/.toolsmith
 ```
 
-`install.sh` adalah bootstrap Linux/systemd: menginisialisasi user manager/lingering seperti installer TypeScript, mengunduh archive target, memverifikasi `SHA256SUMS`, lalu menyerahkan instalasi ke `toolsmith install --bundle`. `toolsmith update` hanya mengambil stable release saat ini; nightly source fallback TypeScript belum dipindahkan. Android/arm64 hanya target build/package, bukan target installer systemd.
+`install.sh` adalah bootstrap Linux/systemd: menginisialisasi user manager/lingering seperti installer sebelumnya, mengunduh archive target, memverifikasi `SHA256SUMS`, lalu menyerahkan instalasi ke `toolsmith install --bundle`. `toolsmith update` hanya mengambil stable release saat ini; nightly source fallback belum tersedia. Android/arm64 hanya target build/package, bukan target installer systemd.
 
 **Rollback:** `toolsmith update` menyimpan binary lama sebagai `~/.toolsmith/bin/toolsmith-go.previous`, UI lama sebagai `~/.toolsmith/app/ui.previous`, dan metadata lama sebagai `release.json.previous`. `toolsmith rollback` menghentikan user service, memulihkan ketiganya, lalu memulai service. Config dan SQLite data tidak dipindahkan atau dimigrasikan oleh updater. Simpan backup eksternal sebelum cutover; jangan menganggap rollback binary dapat membatalkan perubahan skema/data yang dilakukan versi baru.
 
@@ -319,12 +303,12 @@ dibuka. Server dihentikan setelah pengujian.
 | Fake upstream stdio | PASS | Fake MCP server melakukan initialize, tools/list, dan `fake__echo` tools/call melalui proses child terisolasi. |
 | Terminal PTY | PASS | API create, WebSocket snapshot, input, output, resize, dan DELETE cleanup. |
 
-### Perbandingan catalog TypeScript dan Go
+### Perbandingan katalog saat migrasi
 
 Perbandingan AST pada `src/modules/mcp/tools/*.ts` menemukan 69 nama yang diregistrasikan
 langsung melalui `registerExposedTool`, ditambah tiga nama browser (`browser_back`,
 `browser_forward`, `browser_reload`) yang diregistrasikan melalui loop dinamis. Total
-TypeScript adalah 72. Himpunan nama TypeScript dan 72 nama native Go sama; tidak ada
+Katalog baseline saat migrasi berjumlah 72. Himpunan nama baseline dan 72 nama native Go sama; tidak ada
 nama native yang hilang atau ekstra. Tool upstream tidak masuk hitungan statis karena
 bergantung pada server yang dikonfigurasi dan aktif.
 
@@ -346,16 +330,11 @@ bergantung pada server yang dikonfigurasi dan aktif.
 - `go vet ./...`: PASS.
 - `go test ./...`: PASS.
 - `make build-go`: PASS.
-- `bun run build:ui`: PASS (ada warning Svelte non-blocking pada `usernameInput`).
-- `bun run typecheck`: PASS.
-- Extension `bun test`: PASS, 56 tests.
-- TypeScript `bun test`: **345 pass, 6 skip, 0 fail** pada 56 file ketika
-  `upstream-sequential-thinking.test.ts` dikecualikan karena `npx`/`npm` tidak tersedia;
-  GitHub auth-status test memakai stub `gh` lokal, bukan akun GitHub sungguhan. Enam
-  FigCraft integration tests tetap skip karena upstream FigCraft tidak dikonfigurasi.
-  Dua ekspektasi jumlah tool upstream yang stale telah diperbaiki menjadi 75 (72 native
-  + 3 fake upstream) dan 72 setelah upstream dihapus. Real Sequential Thinking dan
-  GitHub auth masih perlu diuji dengan dependency/credential yang sesuai.
+- `make build-ui`: UI-only Bun/Vite/SvelteKit build; Bun is not used by the
+  backend or production runtime.
+- The previous TypeScript regression suite was run during the migration before
+  its retired source and tests were removed. Its historical result is not a
+  current validation gate for this Go-only branch.
 
 ### Sisa parity yang belum selesai
 
@@ -364,7 +343,7 @@ bergantung pada server yang dikonfigurasi dan aktif.
    `tools/list_changed` setara SDK. Header session yang dikirim client belum menjadi
    session manager penuh.
 2. Dashboard/control-plane API belum parity penuh: bulk settings, autentikasi dashboard
-   yang mengikuti session/cookie TypeScript, approval history persisten, call-log
+   yang mengikuti session/cookie sebelumnya, approval history persisten, call-log
    filter/search/pagination, dan telemetry/topic collectors masih terbatas.
 3. Brain: wire endpoint `/brain/v1/watch` tersedia, tetapi hub/replica pairing,
    journal exchange, conflict resolution, scheduler, dan event capture write path
@@ -387,58 +366,21 @@ bergantung pada server yang dikonfigurasi dan aktif.
    direhearse end-to-end; cross-build Android tidak berarti installer systemd Android
    didukung. CI ydotool cross-build/bundling masih perlu diverifikasi pada runner.
 10. Filesystem: `fs_grep` memakai ripgrep no-follow dan output cap, tetapi belum
-    menyamai seluruh pinned-descriptor traversal TypeScript.
+    menyamai seluruh pinned-descriptor traversal sebelumnya.
 
-**Kesimpulan:** katalog statis Go sudah cocok dengan TypeScript (72/72), dan jalur
+**Kesimpulan:** katalog statis Go berisi 72 native tools, dan jalur
 runtime inti yang diuji pada lingkungan sementara berhasil. Ini belum membuktikan
-full parity atau kesiapan cutover production. Extension live, upstream sungguhan,
-full TypeScript test suite dengan dependency eksternal, serta beberapa API/transport
+full parity atau kesiapan deployment production. Extension live, upstream sungguhan,
+test integrasi eksternal yang belum dijalankan, serta beberapa API/transport
 parity di atas tetap menjadi acceptance gate.
-
-## Pemetaan modul TypeScript ke Go
-
-Pemetaan ini adalah target penempatan tanggung jawab, bukan instruksi untuk
-memindahkan semua file satu per satu. Pertahankan batas domain dan hindari membuat
-abstraksi kosong.
-
-| TypeScript saat ini | Tujuan Go yang disarankan | Fase |
-|---|---|---:|
-| `src/index.ts`, `src/app.ts` | `cmd/toolsmith`, `internal/app`, `internal/lifecycle` | 0–1 |
-| `src/app/http.ts`, `src/app/http-session-manager.ts` | `internal/transport/http`, session manager | 1–2 |
-| `src/modules/mcp/**` | `internal/mcp`, `internal/transport/stdio`, `internal/transport/http` | 1 |
-| `src/modules/mcp/tools/core.ts`, `filesystem.ts`, `root.ts` | `internal/tools` + `internal/filesystem` | 1 |
-| `src/modules/mcp/tools/**` (browser, computer, projects, skills, system, tunnels, upstream) | `internal/tools` adapters per domain | 1–3 |
-| `src/control-plane/tools/**` | `internal/controlplane/tools` (catalog, exposure, permissions, rules) | 1–2 |
-| `src/control-plane/db/**` | `internal/storage/sqlite`, migrations, query packages | 2 |
-| `src/control-plane/logs/**` | `internal/controlplane/logs` | 2 |
-| `src/control-plane/workspace/**` | `internal/workspace` | 1–3 |
-| `src/modules/auth/**` | `internal/auth` | 2–3 |
-| `src/modules/dashboard/**` | `internal/httpapi/dashboard` + domain use cases | 2–3 |
-| `src/modules/approval/**` | `internal/approval` | 1–2 |
-| `src/modules/terminal/**` | `internal/terminal` (PTY/WebSocket) | 3 |
-| `src/modules/process/**` | `internal/process` | 3 |
-| `src/modules/tunnels/**` | `internal/tunnels` | 3 |
-| `src/modules/computer/**` | `internal/computer` dengan backend per OS | 3 |
-| `src/modules/filesystem/**`, `src/lib/secure-filesystem.ts` | `internal/filesystem` | 1 |
-| `src/modules/system/**`, `src/modules/server/**` | `internal/system`, `internal/servercollectors` | 3 |
-| `src/modules/brain/**` | `internal/brain` (hub, journal, replica, SSE) | 2 |
-| `src/modules/browser/**`, `src/modules/brave/**` | `internal/browser`, `internal/integrations/brave` | 3 |
-| `src/modules/credentials/**`, `src/lib/encryption-key.ts` | `internal/credentials`, `internal/crypto` | 2–3 |
-| `src/modules/projects/**` | `internal/projects` | 2 |
-| `src/modules/skills/**` | `internal/skills` | 2 |
-| `src/modules/mcp/upstream/**` | `internal/upstreammcp` | 3 |
-| `src/lib/config.ts`, `config-migrate.ts` | `internal/config` | 2–4 |
-| `src/lib/logger.ts`, `working-directory.ts`, `workspace-path.ts`, `command-scope.ts` | `internal/logging`, `internal/paths`, `internal/commandscope` | 1–3 |
-| `src/cli.ts` | `cmd/toolsmith` subcommands / `internal/cli` | 4 |
-| `src/ui/**` | Tetap SvelteKit static assets di `dist/ui/`; Go hanya menyajikannya | 0 |
 
 ## Fase browser extension Go (31 Desember 2026)
 
-- Endpoint `GET /browser/ws` menggunakan WebSocket dan mempertahankan protokol extension TypeScript: pesan pertama `auth` dengan bearer token, `clientId`, `label`, dan `version`; balasan `auth_ok` / `auth_error`; command `command` dan jawaban `result` dikorelasikan dengan UUID.
-- Autentikasi menerima `TOOLSMITH_API_TOKEN` atau OAuth access token SQLite (`oauth_tokens`) yang belum kedaluwarsa, memiliki scope `mcp:tools`, dan cocok dengan resource URL seperti verifier TypeScript.
+- Endpoint `GET /browser/ws` menggunakan WebSocket dan mempertahankan protokol extension yang kompatibel: pesan pertama `auth` dengan bearer token, `clientId`, `label`, dan `version`; balasan `auth_ok` / `auth_error`; command `command` dan jawaban `result` dikorelasikan dengan UUID.
+- Autentikasi menerima `TOOLSMITH_API_TOKEN` atau OAuth access token SQLite (`oauth_tokens`) yang belum kedaluwarsa, memiliki scope `mcp:tools`, dan cocok dengan resource URL seperti aturan OAuth MCP.
 - Browser client manager menangani beberapa extension, pemilihan client ID/label, reconnect replacement, auth timeout, command timeout, ping/pong, cancellation, disconnect cleanup, dan graceful shutdown.
 - Port 24 tool yang dideklarasikan langsung di `browser.ts` plus 3 tool navigasi (`browser_back`, `browser_forward`, `browser_reload`) yang dideklarasikan melalui loop; total 27 browser tools. Schema JSON, nama method, parameter camelCase, ref normalization, timeout khusus, screenshot image content, upload restrictions, dan saved credential decrypt disediakan.
-- `browser_upload_file` mempertahankan pembatasan file/workspace dan selalu memerlukan approval. Browser tools lain default always-allow seperti TypeScript. Credential disimpan tetap terenkripsi AES-256-GCM format `iv.tag.ciphertext`.
+- `browser_upload_file` mempertahankan pembatasan file/workspace dan selalu memerlukan approval. Browser tools lain default always-allow sesuai kontrak Toolsmith. Credential disimpan tetap terenkripsi AES-256-GCM format `iv.tag.ciphertext`.
 - Pengujian memakai fake WebSocket clients serta `httptest` server port ephemeral. Tidak ada perubahan pada repo `toolsmith-extension`.
 - Parity yang belum lengkap: OAuth public-origin handling telah dipindahkan untuk skenario forwarded host, TLS, loopback, dan `MCP_PUBLIC_URL`, tetapi belum diuji lewat reverse proxy nyata; browser activity/dashboard event feed belum dipindahkan; exact Zod descriptions dan seluruh detail schema belum semuanya identik; MCP session lifecycle/notifications belum parity penuh. Extension protocol command transport tetap kompatibel.
 
@@ -450,7 +392,7 @@ abstraksi kosong.
 | Permission/approval terlewati saat port | Eksekusi tool tanpa izin | Satu enforcement boundary; test allow/deny untuk setiap tool |
 | Path traversal, symlink, TOCTOU | Akses file di luar workspace | openat2, descriptor-relative operations, race/security tests |
 | SQLite driver/FTS5 tidak kompatibel | Search atau database gagal | FTS5 dan migrasi diuji dengan modernc pada database sementara; tetap perlu fixture salinan DB versi lama, concurrency dan crash-recovery tests |
-| Salinan migrasi Go berbeda dari TypeScript | Go dan Bun mencatat versi/hash migrasi berbeda | File SQL dan journal saat ini disalin byte-identik; setiap migrasi mendatang wajib disinkronkan dan diuji hash/timestamp |
+| Salinan migrasi Go berbeda dari implementasi sebelumnya | Migrasi Go harus menjaga journal/hash database lama | File SQL dan journal saat ini disalin byte-identik; setiap migrasi mendatang wajib disinkronkan dan diuji hash/timestamp |
 | SSE Go belum parity penuh | Dashboard/replica kehilangan telemetry, collectors, atau recovery | Hanya `/brain/v1/watch` dan baseline `/api/events` yang dipindah; exchange, dashboard collectors, dan replica scheduler masih tertunda |
 | Enkripsi atau format config berubah | Data/secret lama tidak dapat dibaca | Port format secara byte-compatible; fixture lama; jangan rotasi key |
 | HTTP/SSE/WebSocket lifecycle berbeda | Session bocor, reconnect hilang, stream macet | Cancellation, backpressure, disconnect dan shutdown tests |
@@ -466,12 +408,7 @@ Jalankan pemeriksaan sesuai fase dan laporkan pemeriksaan yang tidak dapat dilak
 jangan menyebut validasi lengkap jika toolchain tidak tersedia.
 
 ```sh
-# Existing TypeScript baseline
-bun run typecheck
-bun test
-bun run build
-
-# Go backend
+# # Go backend
 cd backend-go
 gofmt -w ./cmd ./internal
 go test ./...
@@ -499,7 +436,7 @@ memerlukan persetujuan terpisah.
 - Koneksi single-flight, retry connect (0/500/1500 ms), lazy reconnect dan satu retry pada transport failure. `tools/list` me-refresh daftar server aktif, menghubungkan server baru, menerapkan perubahan konfigurasi, dan melepas tool server yang disabled/dihapus. Nama tool `server__tool`; JSON Schema top-level diteruskan dan schema field dipakai untuk validasi; policy/exposure Toolsmith tetap berlaku, katalog API policy ikut menyegarkan tool upstream aktif, dan risk upstream mengikuti `readOnlyHint` (low atau medium).
 - Port tambahan: `skill_list`, `skill_load`, `tunnel_list/start/stop/status`, `sudo_exec`, `glob`, `eval`, `context_notes`, `todo`, `wait`, `ast_grep`, `ast_edit`, `github`, dan `project_memory`. `sudo_exec` memakai password terenkripsi dan exact enabled root-command rule membypass approval, tetapi tetap menghormati policy blocked. `project_memory` menulis event journal dan menandai pending untuk brain replica sesuai kategori.
 - Test menggunakan upstream palsu `httptest`, child stdio Python palsu, database SQLite sementara, reconnect, auth, protocol header, dynamic add/disable, session notes/todo, brain event, dan root-command policy. Tidak menghubungkan upstream production.
-- Parity yang masih tertunda: tidak ada HTTP API CRUD/reconnect eksplisit untuk upstream server di Go; perubahan konfigurasi terdeteksi saat `tools/list` atau pemanggilan tool, sedangkan perubahan tool list eksternal membutuhkan reconnect/config change. Server-initiated MCP requests/notifications (sampling, roots, `tools/list_changed`) dan persistent GET SSE stream belum didukung. Schema nested JSON Schema diteruskan ke klien, tetapi validasi Go belum setara penuh dengan Zod. `ast_grep`/`ast_edit` sekarang memakai secure descriptor-relative file walk, membaca file tanpa mengikuti symlink, memproses AST per file, dan menulis rewrite melalui atomic write; bahasa dideteksi dari ekstensi. `eval`/`github` belum memakai seluruh command-scope dan managed-process group behavior. Tunnel lifecycle belum menunggu URL ready atau stop completion seperti TypeScript. `project_memory` sudah menulis brain journal event termasuk pending replica, tetapi belum mencakup similar-entry suggestions dan seluruh metadata/activity parity. `sudo_exec` belum mendukung semua aturan command-scope OS dan managed process group behavior.
+- Parity yang masih tertunda: tidak ada HTTP API CRUD/reconnect eksplisit untuk upstream server di Go; perubahan konfigurasi terdeteksi saat `tools/list` atau pemanggilan tool, sedangkan perubahan tool list eksternal membutuhkan reconnect/config change. Server-initiated MCP requests/notifications (sampling, roots, `tools/list_changed`) dan persistent GET SSE stream belum didukung. Schema nested JSON Schema diteruskan ke klien, tetapi validasi Go belum setara penuh dengan Zod. `ast_grep`/`ast_edit` sekarang memakai secure descriptor-relative file walk, membaca file tanpa mengikuti symlink, memproses AST per file, dan menulis rewrite melalui atomic write; bahasa dideteksi dari ekstensi. `eval`/`github` belum memakai seluruh command-scope dan managed-process group behavior. Tunnel lifecycle belum menunggu URL ready atau stop completion sesuai kontrak Toolsmith. `project_memory` sudah menulis brain journal event termasuk pending replica, tetapi belum mencakup similar-entry suggestions dan seluruh metadata/activity parity. `sudo_exec` belum mendukung semua aturan command-scope OS dan managed process group behavior.
 
 ## Fase 3 — Terminal PTY dan Server Mode Console (31 Desember 2026)
 
@@ -520,4 +457,4 @@ memerlukan persetujuan terpisah.
 
 ### Validation and remaining parity gaps
 - Unit tests cover PTY lifecycle, resize, input/output, WebSocket protocol/auth, project root boundaries, systemd-scope command construction, server-mode routes, systemd/PM2/Nginx fake command outputs, Docker Engine fake HTTP API, Docker log multiplexing, disk parsing, action policy, and process safety.
-- Still not fully at TypeScript parity: terminal API does not yet persist sessions across backend restarts; no server-side shell history or per-user session ownership beyond bearer auth; systemd user-scope availability depends on the service account's user manager; sudo-password based privileged actions are not ported (system services/Nginx actions require Go process root); PM2/systemd metrics and event-driven log streaming are less complete than TS; firewall rule mutation is intentionally not exposed; certificate discovery currently reads Nginx and Let's Encrypt paths but does not parse every distro-specific certificate store; process CPU sampling is an approximation based on `/proc` ticks; Docker `DOCKER_HOST` supports Unix and HTTP/TCP but not SSH/TLS credential contexts; Nginx parser handles common server directives but is not a full Nginx grammar; live event-watch POST remains on existing dashboard-event fallback/polling behavior.
+- Still not fully at feature parity: terminal API does not yet persist sessions across backend restarts; no server-side shell history or per-user session ownership beyond bearer auth; systemd user-scope availability depends on the service account's user manager; sudo-password based privileged actions are not ported (system services/Nginx actions require Go process root); PM2/systemd metrics and event-driven log streaming are less complete than TS; firewall rule mutation is intentionally not exposed; certificate discovery currently reads Nginx and Let's Encrypt paths but does not parse every distro-specific certificate store; process CPU sampling is an approximation based on `/proc` ticks; Docker `DOCKER_HOST` supports Unix and HTTP/TCP but not SSH/TLS credential contexts; Nginx parser handles common server directives but is not a full Nginx grammar; live event-watch POST remains on existing dashboard-event fallback/polling behavior.

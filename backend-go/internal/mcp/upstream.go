@@ -757,7 +757,7 @@ func resolveStdioCommand(command, cwd, envJSON string) (string, error) {
 				dirs = append(dirs, strings.Split(path, string(os.PathListSeparator))...)
 			}
 			home, _ := os.UserHomeDir()
-			dirs = append(dirs, filepath.Join(home, ".bun", "bin"), filepath.Join(home, ".local", "bin"), "/usr/local/bin", "/usr/bin", "/bin")
+			dirs = append(dirs, filepath.Join(home, ".local", "bin"), "/usr/local/bin", "/usr/bin", "/bin")
 			fnmDirs, _ := filepath.Glob(filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "bin"))
 			dirs = append(dirs, fnmDirs...)
 			found := ""
@@ -830,7 +830,7 @@ func newStdioUpstream(c upstreamConfig, timeout time.Duration) (*stdioUpstream, 
 		paths = append(paths, strings.Split(path, string(os.PathListSeparator))...)
 	}
 	home, _ := os.UserHomeDir()
-	paths = append(paths, filepath.Join(home, ".bun", "bin"), filepath.Join(home, ".local", "bin"), "/usr/local/bin", "/usr/bin", "/bin")
+	paths = append(paths, filepath.Join(home, ".local", "bin"), "/usr/local/bin", "/usr/bin", "/bin")
 	fnmDirs, _ := filepath.Glob(filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "bin"))
 	paths = append(paths, fnmDirs...)
 	seen := map[string]bool{}

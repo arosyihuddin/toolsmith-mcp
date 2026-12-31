@@ -1,67 +1,63 @@
-BUN ?= bun
 GO ?= go
+BUN ?= bun
+CLI := ./dist/toolsmith-go
 
-.PHONY: help cli install update start stop restart status logs uninstall purge test typecheck build build-ui build-go build-migration package-go-release
+.PHONY: help cli install update start stop restart status logs uninstall purge test build build-ui build-go build-migration dev-go package-go-release
 
 help:
-	@echo "Toolsmith"
+	@echo "Toolsmith (Go backend)"
 	@echo ""
-	@echo "  make install    Install per-user under ~/.toolsmith (optional desktop input asks sudo)"
-	@echo "  make update     Update the per-user installation"
-	@echo "  make start      Start the systemd user service"
-	@echo "  make stop       Stop the systemd user service"
-	@echo "  make restart    Restart the systemd user service"
-	@echo "  make status     Show service status"
-	@echo "  make logs       Follow service logs"
-	@echo "  make uninstall  Remove app, preserve user data"
-	@echo "  make purge      Remove app and all ~/.toolsmith data"
+	@echo "  make install       Build and install per-user under ~/.toolsmith"
+	@echo "  make update        Update the per-user installation"
+	@echo "  make start         Start the systemd user service"
+	@echo "  make stop          Stop the systemd user service"
+	@echo "  make restart       Restart the systemd user service"
+	@echo "  make status        Show service status"
+	@echo "  make logs          Follow service logs"
+	@echo "  make uninstall     Remove app, preserve user data"
+	@echo "  make purge         Remove app and all ~/.toolsmith data"
 	@echo ""
-	@echo "  make test            Run tests"
-	@echo "  make typecheck       Run TypeScript typecheck"
-	@echo "  make build           Build the existing Bun/TypeScript server"
-	@echo "  make build-ui        Build the internal SvelteKit SPA to dist/ui"
-	@echo "  make build-go        Build the Go backend to dist/toolsmith-go"
-	@echo "  make build-migration Build the SPA and Go backend"
+	@echo "  make test          Run Go tests"
+	@echo "  make build         Build the Go backend"
+	@echo "  make build-ui      Build the internal SvelteKit SPA (Bun is UI-only)"
+	@echo "  make build-go      Build the Go backend to dist/toolsmith-go"
+	@echo "  make build-migration Build UI and Go backend"
 	@echo "  make package-go-release VERSION=x.y.z COMMIT=<sha> Build local Go release archives (no publish)"
 
-cli:
-	$(BUN) run src/cli.ts
+cli: build-go
+	$(CLI)
 
-install:
-	$(BUN) run src/cli.ts install
+install: build-go
+	$(CLI) install
 
-update:
-	$(BUN) run src/cli.ts update
+update: build-go
+	$(CLI) update
 
-start:
-	$(BUN) run src/cli.ts start
+start: build-go
+	$(CLI) start
 
-stop:
-	$(BUN) run src/cli.ts stop
+stop: build-go
+	$(CLI) stop
 
-restart:
-	$(BUN) run src/cli.ts restart
+restart: build-go
+	$(CLI) restart
 
-status:
-	$(BUN) run src/cli.ts status
+status: build-go
+	$(CLI) status
 
-logs:
-	$(BUN) run src/cli.ts logs
+logs: build-go
+	$(CLI) logs
 
-uninstall:
-	$(BUN) run src/cli.ts uninstall
+uninstall: build-go
+	$(CLI) uninstall
 
-purge:
-	$(BUN) run src/cli.ts uninstall --purge
+purge: build-go
+	$(CLI) uninstall --purge
 
 test:
-	$(BUN) test
+	cd backend-go && $(GO) test ./...
 
-typecheck:
-	$(BUN) run typecheck
-
-build:
-	$(BUN) run build
+build: build-go
 
 build-ui:
 	$(BUN) run build:ui
@@ -70,6 +66,9 @@ build-go:
 	GO="$(GO)" ./scripts/build-go.sh
 
 build-migration: build-ui build-go
+
+dev-go: build-go
+	MCP_HTTP_PORT=48766 TOOLSMITH_CONFIG=$(CURDIR)/config.yml TOOLSMITH_DATA_DIR=$(CURDIR)/data TOOLSMITH_UI_DIR=$(CURDIR)/dist/ui ./dist/toolsmith-go
 
 package-go-release: build-ui
 	@test -n "$(VERSION)" || (echo "Set VERSION=x.y.z" >&2; exit 2)

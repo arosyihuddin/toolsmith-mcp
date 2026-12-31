@@ -8,14 +8,14 @@ VERSION="${1:?usage: package-go-release.sh <version> <commit>}"
 COMMIT="${2:?usage: package-go-release.sh <version> <commit>}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release version: $VERSION" >&2; exit 2; }
 [[ "$COMMIT" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo "Invalid commit: $COMMIT" >&2; exit 2; }
-PKG_VERSION="$(node -p 'require("./package.json").version')"
-[[ "$VERSION" == "$PKG_VERSION" ]] || { echo "Release version $VERSION does not match package.json $PKG_VERSION" >&2; exit 1; }
+PKG_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
+[[ "$VERSION" == "$PKG_VERSION" ]] || { echo "Release version $VERSION does not match VERSION file $PKG_VERSION" >&2; exit 1; }
 GO_BIN="${GO:-go}"
 OUT="$ROOT/dist-release"
 STAGE="$OUT/stage"
 
 command -v "$GO_BIN" >/dev/null 2>&1 || { echo "Go compiler not found: $GO_BIN" >&2; exit 127; }
-[[ -d "$ROOT/dist/ui" ]] || { echo "Missing dist/ui; run bun run build:ui first" >&2; exit 1; }
+[[ -d "$ROOT/dist/ui" ]] || { echo "Missing dist/ui; run make build-ui first" >&2; exit 1; }
 rm -rf "$OUT"
 mkdir -p "$STAGE"
 for target in linux/amd64 linux/arm64 android/arm64; do

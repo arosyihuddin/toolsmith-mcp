@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Go backend without touching the existing Bun/TypeScript build.
+# Build the Go backend. The internal UI is built separately.
 # Usage: GO=/path/to/go scripts/build-go.sh
 set -Eeuo pipefail
 

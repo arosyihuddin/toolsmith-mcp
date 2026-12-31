@@ -104,7 +104,7 @@ func systemSnapshot() map[string]any {
 		"cpu":    map[string]any{"model": cpuModel(), "logical_cores": runtime.NumCPU()},
 		"memory": readMemInfo(), "gpu": gpuInfo(), "disk": diskInfo(),
 		"desktop":            map[string]string{"desktop": os.Getenv("XDG_CURRENT_DESKTOP"), "session_type": os.Getenv("XDG_SESSION_TYPE"), "display": os.Getenv("WAYLAND_DISPLAY"), "x_display": os.Getenv("DISPLAY")},
-		"runtimes":           map[string]bool{"go": true, "bun": hasBinary("bun"), "node": hasBinary("node"), "python": hasBinary("python3"), "rust": hasBinary("rustc")},
+		"runtimes":           map[string]bool{"go": true, "node": hasBinary("node"), "python": hasBinary("python3"), "rust": hasBinary("rustc")},
 		"network_interfaces": interfaces,
 	}
 }

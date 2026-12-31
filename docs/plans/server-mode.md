@@ -57,7 +57,7 @@ Agent **tidak** ada di Server Mode. Notifikasi/alert **belum** perlu (cukup tamp
 
 ## Anggaran resource: RSS toolsmith-mcp < 99 MB
 
-Kondisi saat plan ditulis: runtime yang berjalan (`bun run dist/index.js`) sudah **~115 MB RSS, puncak ~139 MB**. Jadi target < 99 MB perlu penghematan dari kondisi sekarang, bukan hanya menjaga fitur baru tetap ringan.
+Kondisi saat plan ditulis: runtime server Go yang berjalan sudah **~115 MB RSS, puncak ~139 MB**. Jadi target < 99 MB perlu penghematan dari kondisi sekarang, bukan hanya menjaga fitur baru tetap ringan.
 
 Aturan untuk fitur Server Mode:
 - **Tanpa polling di background.** Collector hanya jalan saat ada klien yang membuka halaman Server Mode; berhenti saat tidak ada subscriber.

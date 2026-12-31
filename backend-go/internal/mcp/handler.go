@@ -2,12 +2,17 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +43,7 @@ type rpcError struct {
 type Server struct {
 	registry   *Registry
 	token      string
+	oauthDB    *sql.DB
 	name       string
 	version    string
 	policy     *controlplane.Manager
@@ -45,7 +51,17 @@ type Server struct {
 }
 
 func NewServer(registry *Registry, token string, managers ...*controlplane.Manager) *Server {
-	s := &Server{registry: registry, token: token, name: "toolsmith-mcp-server", version: "0.13.7-go"}
+	return newServer(registry, token, nil, managers...)
+}
+
+// NewServerWithOAuthDB enables the same persisted OAuth access-token checks as
+// the existing OAuth token contract while retaining the internal API-token fallback.
+func NewServerWithOAuthDB(registry *Registry, token string, db *sql.DB, managers ...*controlplane.Manager) *Server {
+	return newServer(registry, token, db, managers...)
+}
+
+func newServer(registry *Registry, token string, db *sql.DB, managers ...*controlplane.Manager) *Server {
+	s := &Server{registry: registry, token: strings.TrimSpace(token), oauthDB: db, name: "toolsmith-mcp-server", version: "0.13.7-go"}
 	if len(managers) > 0 {
 		s.policy = managers[0]
 	}
@@ -60,17 +76,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if s.token == "" {
-		http.Error(w, "MCP API token is not configured", http.StatusServiceUnavailable)
-		return
-	}
-	authParts := strings.Fields(r.Header.Get("Authorization"))
-	provided := ""
-	if len(authParts) == 2 && strings.EqualFold(authParts[0], "Bearer") {
-		provided = authParts[1]
-	}
-	provided = strings.TrimSpace(provided)
-	if provided == "" || len(provided) != len(s.token) || subtle.ConstantTimeCompare([]byte(provided), []byte(s.token)) != 1 {
+	provided := bearerToken(r.Header.Get("Authorization"))
+	if !s.authorized(r, provided) {
+		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -294,6 +302,102 @@ func rawParams(params map[string]json.RawMessage) []byte {
 		return []byte("{}")
 	}
 	return encoded
+}
+
+func bearerToken(header string) string {
+	parts := strings.Fields(header)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(parts[1])
+}
+
+func (s *Server) authorized(r *http.Request, token string) bool {
+	if token == "" {
+		return false
+	}
+	if s.oauthDB != nil && s.validOAuthAccessToken(r, token) {
+		return true
+	}
+	expected := strings.TrimSpace(s.token)
+	if expected == "" {
+		return false
+	}
+	providedBytes, expectedBytes := []byte(token), []byte(expected)
+	return len(providedBytes) == len(expectedBytes) && subtle.ConstantTimeCompare(providedBytes, expectedBytes) == 1
+}
+
+func (s *Server) validOAuthAccessToken(r *http.Request, token string) bool {
+	hash := sha256.Sum256([]byte(token))
+	var scopes, resource string
+	var expiresAt int64
+	err := s.oauthDB.QueryRowContext(r.Context(), `SELECT scopes,resource,expires_at FROM oauth_tokens WHERE token_hash=? AND token_type='access'`, hex.EncodeToString(hash[:])).Scan(&scopes, &resource, &expiresAt)
+	if err != nil || expiresAt < time.Now().Unix() || resource == "" || resource != oauthResourceURL(r) {
+		return false
+	}
+	var granted []string
+	if json.Unmarshal([]byte(scopes), &granted) != nil {
+		return false
+	}
+	for _, scope := range granted {
+		if scope == "mcp:tools" {
+			return true
+		}
+	}
+	return false
+}
+
+// oauthResourceURL resolves the externally visible MCP resource URL.
+// Forwarded headers are used only when the local reverse proxy supplies them;
+// an explicit fallback must be a valid HTTPS origin.
+func oauthResourceURL(r *http.Request) string {
+	forwardedHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0])
+	host := forwardedHost
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	forwardedProto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]))
+	if forwardedProto == "" {
+		var visitor struct {
+			Scheme string `json:"scheme"`
+		}
+		if json.Unmarshal([]byte(r.Header.Get("CF-Visitor")), &visitor) == nil {
+			forwardedProto = strings.ToLower(visitor.Scheme)
+		}
+	}
+	origin := ""
+	if forwardedProto == "https" && host != "" {
+		origin = "https://" + host
+	} else if r.TLS != nil && host != "" {
+		origin = "https://" + host
+	} else if forwardedHost == "" && r.Header.Get("X-Forwarded-Proto") == "" && r.Header.Get("CF-Visitor") == "" && host != "" && isLoopbackHost(host) {
+		origin = "http://" + host
+	} else {
+		fallback := strings.TrimSpace(os.Getenv("MCP_PUBLIC_URL"))
+		parsed, err := url.Parse(fallback)
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return ""
+		}
+		origin = parsed.Scheme + "://" + parsed.Host
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return ""
+	}
+	path := os.Getenv("MCP_HTTP_PATH")
+	if path == "" || !strings.HasPrefix(path, "/") {
+		path = "/mcp"
+	}
+	return strings.TrimRight(origin, "/") + path
+}
+
+func isLoopbackHost(host string) bool {
+	parsed, err := url.Parse("http://" + host)
+	if err != nil || parsed.User != nil || parsed.Host == "" || parsed.Path != "" {
+		return false
+	}
+	name := strings.Trim(parsed.Hostname(), "[]")
+	return name == "localhost" || name == "127.0.0.1" || name == "::1"
 }
 
 func (s *Server) writeRPC(w http.ResponseWriter, id, result any, err *rpcError) {

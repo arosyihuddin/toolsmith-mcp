@@ -1,7 +1,6 @@
 package database
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -10,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -231,46 +229,41 @@ func TestRepairRebuildsEarlyDraftProjectSearch(t *testing.T) {
 	}
 }
 
-func TestEmbeddedMigrationsMatchTypeScriptSource(t *testing.T) {
-	_, sourceFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate migration test source")
-	}
-	sourceDir := filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "../../../src/control-plane/db/migrations"))
-	if _, err := os.Stat(sourceDir); os.IsNotExist(err) {
-		t.Skip("TypeScript migration source is not present in this checkout")
-	}
+func TestEmbeddedMigrationsMatchJournal(t *testing.T) {
 	metadataBytes, err := migrationFiles.ReadFile("migrations/meta/_journal.json")
 	if err != nil {
 		t.Fatal(err)
-	}
-	sourceJournal, err := os.ReadFile(filepath.Join(sourceDir, "meta/_journal.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(metadataBytes, sourceJournal) {
-		t.Fatal("embedded migration journal differs from TypeScript source")
 	}
 	var metadata journal
 	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range metadata.Entries {
-		embedded, err := migrationFiles.ReadFile("migrations/" + entry.Tag + ".sql")
-		if err != nil {
-			t.Fatal(err)
+	if len(metadata.Entries) == 0 {
+		t.Fatal("embedded migration journal is empty")
+	}
+	var previousWhen int64
+	for i, entry := range metadata.Entries {
+		if entry.Tag == "" || (i > 0 && entry.When <= previousWhen) {
+			t.Fatalf("invalid migration journal ordering at index %d: %#v", i, entry)
 		}
-		source, err := os.ReadFile(filepath.Join(sourceDir, entry.Tag+".sql"))
+		previousWhen = entry.When
+		source, err := migrationFiles.ReadFile("migrations/" + entry.Tag + ".sql")
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("missing embedded migration %s: %v", entry.Tag, err)
 		}
-		if !bytes.Equal(embedded, source) {
-			t.Errorf("embedded %s differs from TypeScript source", entry.Tag)
+		if len(strings.TrimSpace(string(source))) == 0 {
+			t.Errorf("embedded migration %s is empty", entry.Tag)
 		}
 	}
 }
 
-func TestMigrationHashesMatchDrizzleSHA256(t *testing.T) {
+func TestMigrationHashesAreRecordedInSQLiteJournal(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenPath(ctx, filepath.Join(t.TempDir(), "migration-hashes.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
 	metadataBytes, err := migrationFiles.ReadFile("migrations/meta/_journal.json")
 	if err != nil {
 		t.Fatal(err)
@@ -279,15 +272,37 @@ func TestMigrationHashesMatchDrizzleSHA256(t *testing.T) {
 	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range metadata.Entries {
+	rows, err := store.DB().QueryContext(ctx, "SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at ASC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	index := 0
+	for rows.Next() {
+		var actualHash string
+		var actualWhen int64
+		if err := rows.Scan(&actualHash, &actualWhen); err != nil {
+			t.Fatal(err)
+		}
+		if index >= len(metadata.Entries) {
+			t.Fatalf("database contains unexpected migration row %d", index)
+		}
+		entry := metadata.Entries[index]
 		source, err := migrationFiles.ReadFile("migrations/" + entry.Tag + ".sql")
 		if err != nil {
 			t.Fatal(err)
 		}
-		hash := sha256.Sum256(source)
-		if len(hex.EncodeToString(hash[:])) != 64 {
-			t.Fatalf("invalid hash for %s", entry.Tag)
+		expectedHash := sha256.Sum256(source)
+		if actualHash != hex.EncodeToString(expectedHash[:]) || actualWhen != entry.When {
+			t.Errorf("migration %s journal mismatch: hash=%q when=%d", entry.Tag, actualHash, actualWhen)
 		}
+		index++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if index != len(metadata.Entries) {
+		t.Fatalf("migration journal rows=%d, embedded entries=%d", index, len(metadata.Entries))
 	}
 }
 

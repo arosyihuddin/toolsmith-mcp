@@ -55,7 +55,7 @@ You stay in charge: every tool can be set to **always allow**, **ask first** or 
 
 ## Quick start
 
-You need a Linux computer with systemd (Ubuntu, Debian, Fedora, Arch and most others), plus `curl` and `git`. You do **not** need root or `sudo`. Toolsmith installs [Bun](https://bun.sh) for you if it is missing.
+You need a Linux computer with systemd (Ubuntu, Debian, Fedora, Arch and most others), plus `curl`, `git`, and `tar`. You do **not** need root or `sudo`. The released Go binary is self-contained; no language runtime is installed on the target computer.
 
 ### 1. Install
 
@@ -199,10 +199,10 @@ toolsmith uninstall --purge  # remove the program and everything in ~/.toolsmith
 
 ### Overview
 
-- Runtime: Bun + TypeScript.
-- MCP transports: Streamable HTTP and STDIO.
-- Authentication: Bearer token for the API and MCP; optional OAuth 2.0 authorization-code flow with PKCE for remote MCP clients.
-- Persistence: local SQLite database with Drizzle migrations.
+- Runtime: Go (single native executable). The internal SvelteKit console is a separately built static SPA.
+- MCP transport: HTTP endpoint at `/mcp`; see `docs/go-migration.md` for transport limitations.
+- Authentication: Bearer API token and OAuth 2.0 authorization-code flow with PKCE for supported remote MCP clients.
+- Persistence: local SQLite database with versioned SQL migrations.
 - Tool calls are governed by server-side exposure, permission, custom-rule and approval policies.
 
 ### Installation details
@@ -211,11 +211,11 @@ Toolsmith installs per user. It stores its application, configuration, data, log
 
 From a clone of this repository you can also install with:
 
-    bun run src/cli.ts install
+    make install
 
 Initial Setup can be opened through localhost, a LAN address or a public HTTPS domain or reverse proxy. For direct LAN access configure `server.host: 0.0.0.0` and restrict the port with your firewall. Keep the setup token private and use HTTPS when setting up over an untrusted network.
 
-`toolsmith update` installs the latest official, non-prerelease GitHub Release (stable channel). `toolsmith update --nightly` installs the latest commit from `main`. `toolsmith version` and `toolsmith status` show the installed version, channel and source commit; installs from a local source directory are marked `local`.
+`toolsmith update` installs the latest official, non-prerelease GitHub Release (stable channel). `toolsmith rollback` restores the previous installed release. `toolsmith version` and `toolsmith status` show the installed version, channel and source commit.
 
 ### MCP connection
 
@@ -286,20 +286,28 @@ The full dashboard lives in the separate [toolsmith-console](https://github.com/
 
 ## Development
 
-Requirements: Bun 1.4+ and Linux for the desktop integrations.
+Requirements: Go 1.26+ and Linux for host integrations. Bun 1.4+ is needed only when changing or rebuilding the internal SvelteKit SPA.
 
-    bun install
-    bun run dev
+Build and test the Go backend:
 
-Validate changes locally:
+```sh
+cd backend-go
+go test ./...
+go vet ./...
+cd ..
+make build-go
+```
 
-    bun run typecheck
-    bun test
-    bun run build
+Build the internal UI when its source changes:
 
-HTTP integration tests use an isolated test environment and dedicated loopback ports. Never point tests at a production port, database or credentials.
+```sh
+bun install --frozen-lockfile
+make build-ui
+```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for runtime boundaries, lifecycle requirements, security constraints and testing standards. Keep changes local until typecheck, tests, build and diff review pass. Deployment is a separate, explicit step.
+Build both artifacts with `make build-migration`. The Go server serves the static output from `dist/ui/`; it does not run Bun or TypeScript at runtime. Integration tests must use isolated temporary databases, credentials and loopback ports, never production resources.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for Go runtime boundaries and [docs/go-migration.md](docs/go-migration.md) for known parity limitations. Keep changes local until tests, builds and diff review pass. Deployment is a separate, explicit step.
 
 ## Third-party programs
 

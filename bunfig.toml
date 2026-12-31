@@ -1,3 +1,0 @@
-[test]
-# Isolate every test run from the real Toolsmith data and config.
-preload = ["./tests/setup-env.ts"]

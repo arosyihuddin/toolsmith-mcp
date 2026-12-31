@@ -335,6 +335,16 @@ abstraksi kosong.
 | `src/cli.ts` | `cmd/toolsmith` subcommands / `internal/cli` | 4 |
 | `src/ui/**` | Tetap SvelteKit static assets di `dist/ui/`; Go hanya menyajikannya | 0 |
 
+## Fase browser extension Go (31 Desember 2026)
+
+- Endpoint `GET /browser/ws` menggunakan WebSocket dan mempertahankan protokol extension TypeScript: pesan pertama `auth` dengan bearer token, `clientId`, `label`, dan `version`; balasan `auth_ok` / `auth_error`; command `command` dan jawaban `result` dikorelasikan dengan UUID.
+- Autentikasi menerima `TOOLSMITH_API_TOKEN` atau OAuth access token SQLite (`oauth_tokens`) yang belum kedaluwarsa, memiliki scope `mcp:tools`, dan cocok dengan resource URL seperti verifier TypeScript.
+- Browser client manager menangani beberapa extension, pemilihan client ID/label, reconnect replacement, auth timeout, command timeout, ping/pong, cancellation, disconnect cleanup, dan graceful shutdown.
+- Port 24 tool yang dideklarasikan langsung di `browser.ts` plus 3 tool navigasi (`browser_back`, `browser_forward`, `browser_reload`) yang dideklarasikan melalui loop; total 27 browser tools. Schema JSON, nama method, parameter camelCase, ref normalization, timeout khusus, screenshot image content, upload restrictions, dan saved credential decrypt disediakan.
+- `browser_upload_file` mempertahankan pembatasan file/workspace dan selalu memerlukan approval. Browser tools lain default always-allow seperti TypeScript. Credential disimpan tetap terenkripsi AES-256-GCM format `iv.tag.ciphertext`.
+- Pengujian memakai fake WebSocket clients serta `httptest` server port ephemeral. Tidak ada perubahan pada repo `toolsmith-extension`.
+- Parity yang belum lengkap: OAuth public-origin handling telah dipindahkan untuk skenario forwarded host, TLS, loopback, dan `MCP_PUBLIC_URL`, tetapi belum diuji lewat reverse proxy nyata; browser activity/dashboard event feed belum dipindahkan; exact Zod descriptions dan seluruh detail schema belum semuanya identik; MCP session lifecycle/notifications belum parity penuh. Extension protocol command transport tetap kompatibel.
+
 ## Risiko dan mitigasi
 
 | Risiko | Dampak | Mitigasi / gate |

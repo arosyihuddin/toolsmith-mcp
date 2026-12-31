@@ -46,9 +46,10 @@ func main() {
 
 	bus := events.New()
 	defer bus.Shutdown()
+	app := httpserver.NewHandlerWithStore("dist/ui", store, bus)
 	server := &http.Server{
 		Addr:              address,
-		Handler:           httpserver.NewHandlerWithStore("dist/ui", store, bus),
+		Handler:           app,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -64,6 +65,7 @@ func main() {
 
 	select {
 	case err := <-serverErrors:
+		app.Close()
 		bus.Shutdown()
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("HTTP server failed: %v", err)
@@ -76,5 +78,6 @@ func main() {
 		if err := server.Shutdown(ctx); err != nil {
 			log.Printf("HTTP server shutdown failed: %v", err)
 		}
+		app.Close()
 	}
 }

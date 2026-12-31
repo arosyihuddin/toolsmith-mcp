@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
@@ -35,11 +36,12 @@ type rpcError struct {
 }
 
 type Server struct {
-	registry *Registry
-	token    string
-	name     string
-	version  string
-	policy   *controlplane.Manager
+	registry   *Registry
+	token      string
+	name       string
+	version    string
+	policy     *controlplane.Manager
+	clientInfo sync.Map
 }
 
 func NewServer(registry *Registry, token string, managers ...*controlplane.Manager) *Server {
@@ -110,6 +112,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			ClientInfo      map[string]any `json:"clientInfo"`
 		}
 		_ = json.Unmarshal(rawParams(req.Params), &params)
+		if caller := browserCallerFromClientInfo(params.ClientInfo); caller != nil {
+			s.clientInfo.Store(mcpClientKey(r), caller)
+		}
 		protocol := "2025-03-26"
 		if params.ProtocolVersion == "2025-06-18" {
 			protocol = params.ProtocolVersion
@@ -164,14 +169,30 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	s.writeRPC(w, id, result, rpcErr)
 }
 
+func mcpClientKey(r *http.Request) string {
+	if id := strings.TrimSpace(r.Header.Get("Mcp-Session-Id")); id != "" {
+		return id
+	}
+	return r.RemoteAddr
+}
+func (s *Server) callContext(r *http.Request) context.Context {
+	ctx := r.Context()
+	if value, ok := s.clientInfo.Load(mcpClientKey(r)); ok {
+		ctx = context.WithValue(ctx, browserCallerContextKey{}, value)
+	}
+	return ctx
+}
+
 func Risk(name string) string { return toolRisk(name) }
 
 func toolRisk(name string) string {
 	switch name {
 	case "read", "find", "grep", "fs_find", "fs_grep", "system_info", "hardware_info", "capabilities", "window_list", "window_active", "app_list", "screenshot", "brave_container_list":
 		return "low"
-	case "bash", "write":
+	case "bash", "write", "browser_upload_file", "browser_fill_credential":
 		return "high"
+	case "browser_tab_list", "browser_snapshot", "browser_inspect_dom", "browser_downloads", "browser_screenshot", "browser_get_text", "browser_list_credentials":
+		return "low"
 	default:
 		return "medium"
 	}
@@ -185,7 +206,7 @@ func (s *Server) callTool(r *http.Request, requestID any, name string, args map[
 		if toolRisk(name) == "high" {
 			return nil, errors.New("mutating tool is disabled because the Toolsmith control-plane is unavailable")
 		}
-		return s.registry.Call(r.Context(), name, args)
+		return s.registry.Call(s.callContext(r), name, args)
 	}
 	policy, err := s.policy.Policy(r.Context(), name, toolRisk(name))
 	if err != nil {
@@ -234,7 +255,7 @@ func (s *Server) callTool(r *http.Request, requestID any, name string, args map[
 	} else {
 		_ = s.policy.LogUpdate(r.Context(), logID, "running", "", "", "", 0)
 	}
-	value, err := s.registry.Call(r.Context(), name, args)
+	value, err := s.registry.Call(s.callContext(r), name, args)
 	if err != nil {
 		finish("error", "", err.Error(), err.Error())
 		return nil, err

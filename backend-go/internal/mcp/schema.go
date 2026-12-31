@@ -1,16 +1,22 @@
 package mcp
 
 type ToolField struct {
-	Type        string   `json:"type"`
-	Description string   `json:"description,omitempty"`
-	Required    bool     `json:"required,omitempty"`
-	Enum        []string `json:"enum,omitempty"`
-	Minimum     *int     `json:"minimum,omitempty"`
-	Maximum     *int     `json:"maximum,omitempty"`
-	Default     any      `json:"default,omitempty"`
-	ItemsType   string   `json:"-"`
-	ItemsEnum   []string `json:"-"`
-	MaxItems    *int     `json:"-"`
+	Type           string   `json:"type"`
+	Description    string   `json:"description,omitempty"`
+	Required       bool     `json:"required,omitempty"`
+	Enum           []string `json:"enum,omitempty"`
+	Minimum        *int     `json:"minimum,omitempty"`
+	Maximum        *int     `json:"maximum,omitempty"`
+	MinLength      *int     `json:"minLength,omitempty"`
+	MaxLength      *int     `json:"maxLength,omitempty"`
+	MinItems       *int     `json:"minItems,omitempty"`
+	MaxItems       *int     `json:"maxItems,omitempty"`
+	Pattern        string   `json:"pattern,omitempty"`
+	Default        any      `json:"default,omitempty"`
+	ItemsType      string   `json:"-"`
+	ItemsEnum      []string `json:"-"`
+	ItemsMinLength *int     `json:"-"`
+	ItemsMaxLength *int     `json:"-"`
 }
 
 type Tool struct {
@@ -39,6 +45,21 @@ func fieldSchema(fields map[string]ToolField) map[string]any {
 		if field.Maximum != nil {
 			property["maximum"] = *field.Maximum
 		}
+		if field.MinLength != nil {
+			property["minLength"] = *field.MinLength
+		}
+		if field.MaxLength != nil {
+			property["maxLength"] = *field.MaxLength
+		}
+		if field.MinItems != nil {
+			property["minItems"] = *field.MinItems
+		}
+		if field.MaxItems != nil {
+			property["maxItems"] = *field.MaxItems
+		}
+		if field.Pattern != "" {
+			property["pattern"] = field.Pattern
+		}
 		if field.Default != nil {
 			property["default"] = field.Default
 		}
@@ -46,6 +67,12 @@ func fieldSchema(fields map[string]ToolField) map[string]any {
 			itemSchema := map[string]any{"type": field.ItemsType}
 			if len(field.ItemsEnum) > 0 {
 				itemSchema["enum"] = field.ItemsEnum
+			}
+			if field.ItemsMinLength != nil {
+				itemSchema["minLength"] = *field.ItemsMinLength
+			}
+			if field.ItemsMaxLength != nil {
+				itemSchema["maxLength"] = *field.ItemsMaxLength
 			}
 			property["items"] = itemSchema
 		}

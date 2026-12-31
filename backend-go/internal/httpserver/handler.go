@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/brainwatch"
+	browserclient "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/browser"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/dashboardevents"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
@@ -27,20 +28,39 @@ func NewHandler(uiDir string) http.Handler {
 }
 
 // NewHandlerWithStore adds the SQLite-backed Brain and dashboard event streams.
-func NewHandlerWithStore(uiDir string, store *database.Store, bus *events.Bus) http.Handler {
+type ApplicationHandler struct {
+	handler http.Handler
+	browser *browserclient.Manager
+}
+
+func (h *ApplicationHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.handler.ServeHTTP(w, r)
+}
+func (h *ApplicationHandler) Close() {
+	if h.browser != nil {
+		h.browser.DisposeAll()
+	}
+}
+
+func NewHandlerWithStore(uiDir string, store *database.Store, bus *events.Bus) *ApplicationHandler {
 	if bus == nil {
 		bus = events.New()
 	}
 	return newHandler(uiDir, store, bus)
 }
 
-func newHandler(uiDir string, store *database.Store, bus *events.Bus) http.Handler {
+func newHandler(uiDir string, store *database.Store, bus *events.Bus) *ApplicationHandler {
 	files := newStaticHandler(uiDir)
 	workspace := os.Getenv("TOOLSMITH_DEFAULT_CWD")
 	if workspace == "" {
 		workspace, _ = os.Getwd()
 	}
 	var policies *controlplane.Manager
+	var db *sql.DB
+	if store != nil {
+		db = store.DB()
+	}
+	browserManager := browserclient.NewManager(os.Getenv("TOOLSMITH_API_TOKEN"), db)
 	if store != nil {
 		policies = controlplane.New(store.DB(), bus)
 	}
@@ -49,7 +69,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) http.Handl
 			return store.DB()
 		}
 		return nil
-	}(), Policy: policies})
+	}(), Policy: policies, Browser: browserManager})
 	var mcpHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "MCP core tools unavailable", http.StatusServiceUnavailable)
 	})
@@ -67,6 +87,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) http.Handl
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health)
+	mux.Handle("/browser/ws", browserManager)
 	mux.Handle(mcpPath, mcpHandler)
 	if store != nil && bus != nil {
 		mux.Handle("/brain/v1/watch", brainwatch.New(store, bus))
@@ -83,7 +104,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) http.Handl
 		mux.Handle("/api/", controlplane.NewAPI(policies, os.Getenv("TOOLSMITH_API_TOKEN"), known, fields))
 	}
 	mux.Handle("/", files)
-	return mux
+	return &ApplicationHandler{handler: mux, browser: browserManager}
 }
 
 func health(w http.ResponseWriter, r *http.Request) {

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	browserclient "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/browser"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/securefs"
 )
@@ -25,6 +26,7 @@ type ToolConfig struct {
 	Workspace string
 	DB        *sql.DB
 	Policy    *controlplane.Manager
+	Browser   *browserclient.Manager
 }
 
 func RegisterCoreTools(config ToolConfig) (*Registry, error) {
@@ -103,6 +105,11 @@ func RegisterCoreTools(config ToolConfig) (*Registry, error) {
 	for _, name := range []string{"system_info", "hardware_info", "capabilities"} {
 		toolName := name
 		if err := registry.Register(toolDefinitionByName(defs, toolName), func(ctx context.Context, _ map[string]any) (any, error) { return systemTool(ctx, toolName) }); err != nil {
+			return nil, err
+		}
+	}
+	if config.Browser != nil {
+		if err := registerBrowserTools(registry, config, config.Browser); err != nil {
 			return nil, err
 		}
 	}

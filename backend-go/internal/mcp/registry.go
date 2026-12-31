@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 )
 
@@ -74,7 +75,29 @@ func validateToolArguments(tool Tool, args map[string]any) error {
 		valid := false
 		switch field.Type {
 		case "string":
-			_, valid = value.(string)
+			text, ok := value.(string)
+			valid = ok
+			if valid && field.MinLength != nil && len(text) < *field.MinLength {
+				return fmt.Errorf("%s must contain at least %d characters", name, *field.MinLength)
+			}
+			if valid && field.MaxLength != nil && len(text) > *field.MaxLength {
+				return fmt.Errorf("%s must contain at most %d characters", name, *field.MaxLength)
+			}
+			if valid && field.Pattern != "" {
+				matched, err := regexp.MatchString(field.Pattern, text)
+				if err != nil || !matched {
+					return fmt.Errorf("%s has an invalid format", name)
+				}
+			}
+		case "number":
+			number, ok := value.(float64)
+			valid = ok
+			if valid && field.Minimum != nil && number < float64(*field.Minimum) {
+				return fmt.Errorf("%s must be at least %d", name, *field.Minimum)
+			}
+			if valid && field.Maximum != nil && number > float64(*field.Maximum) {
+				return fmt.Errorf("%s must be at most %d", name, *field.Maximum)
+			}
 		case "integer":
 			number, ok := value.(float64)
 			valid = ok && number == float64(int(number))
@@ -98,14 +121,32 @@ func validateToolArguments(tool Tool, args map[string]any) error {
 				return fmt.Errorf("%s must be an array", name)
 			}
 			valid = true
+			if field.MinItems != nil && len(items) < *field.MinItems {
+				return fmt.Errorf("%s must contain at least %d items", name, *field.MinItems)
+			}
 			if field.MaxItems != nil && len(items) > *field.MaxItems {
 				return fmt.Errorf("%s must contain at most %d items", name, *field.MaxItems)
+			}
+			if field.MinItems != nil && len(items) < *field.MinItems {
+				return fmt.Errorf("%s must contain at least %d items", name, *field.MinItems)
 			}
 			for _, item := range items {
 				if field.ItemsType == "string" {
 					text, ok := item.(string)
 					if !ok {
 						return fmt.Errorf("%s items must be strings", name)
+					}
+					if field.ItemsMinLength != nil && len(text) < *field.ItemsMinLength {
+						return fmt.Errorf("%s items must contain at least %d characters", name, *field.ItemsMinLength)
+					}
+					if field.ItemsMaxLength != nil && len(text) > *field.ItemsMaxLength {
+						return fmt.Errorf("%s items must contain at most %d characters", name, *field.ItemsMaxLength)
+					}
+					if field.ItemsMinLength != nil && len(text) < *field.ItemsMinLength {
+						return fmt.Errorf("%s items must contain at least %d characters", name, *field.ItemsMinLength)
+					}
+					if field.ItemsMaxLength != nil && len(text) > *field.ItemsMaxLength {
+						return fmt.Errorf("%s items must contain at most %d characters", name, *field.ItemsMaxLength)
 					}
 					if len(field.ItemsEnum) > 0 {
 						matched := false

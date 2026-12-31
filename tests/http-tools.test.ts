@@ -341,8 +341,8 @@ describe("default tool permissions", () => {
     const braveList = tools.find((item) => item.name === "brave_container_list")!;
     expect(braveList.permission).toBe("always_allow");
     const braveNewTab = tools.find((item) => item.name === "brave_container_new_tab")!;
-    expect(braveNewTab.defaultPermission).toBeNull();
-    expect(braveNewTab.permission).toBe("require_approval");
+    expect(braveNewTab.defaultPermission).toBe("always_allow");
+    expect(braveNewTab.permission).toBe("always_allow");
     const bash = tools.find((item) => item.name === "bash")!;
     expect(bash.defaultPermission).toBeNull();
     expect(bash.permission).toBe(bash.sectionPermission);

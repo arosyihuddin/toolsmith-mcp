@@ -31,6 +31,8 @@ export const defaultToolPermissions: Readonly<Record<string, PermissionMode>> = 
   project_todo: "always_allow",
   skill_list: "always_allow",
   skill_load: "always_allow",
+  brave_container_list: "always_allow",
+  brave_container_new_tab: "always_allow",
 });
 
 /**

@@ -49,8 +49,8 @@ func TestMCPInitializeListAndCall(t *testing.T) {
 	if err := json.Unmarshal(list.Body.Bytes(), &listBody); err != nil {
 		t.Fatal(err)
 	}
-	if len(listBody.Result.Tools) != 29 {
-		t.Fatalf("expected 29 tools, got %d", len(listBody.Result.Tools))
+	if len(listBody.Result.Tools) != 45 {
+		t.Fatalf("expected 45 tools, got %d", len(listBody.Result.Tools))
 	}
 	read := call(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"path":"go.mod"}}}`)
 	if read.Code != 200 {
@@ -160,5 +160,36 @@ func TestMutatingToolFailsClosedWithoutControlPlane(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(t.TempDir(), "unsafe.txt")); err == nil {
 		t.Fatal("unexpected file creation")
+	}
+}
+
+func TestSudoExactRootRuleBypassesApproval(t *testing.T) {
+	ctx := context.Background()
+	store, err := database.OpenPath(ctx, filepath.Join(t.TempDir(), "sudo-policy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	workspace := t.TempDir()
+	config := `{"rules":[{"command":"echo","args":["allowed"],"enabled":true}]}`
+	if _, err := store.DB().Exec(`INSERT INTO workspace_prefs(key,value,updated_at) VALUES('root-command-config',?,'now')`, config); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: workspace, DB: store.DB()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := controlplane.New(store.DB())
+	server := NewServer(registry, "secret", manager)
+	payload := `{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"sudo_exec","arguments":{"command":"echo","args":["allowed"]}}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(payload))
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if len(manager.ListApprovals()) != 0 {
+		t.Fatalf("exact root rule unexpectedly required approval: %#v", manager.ListApprovals())
+	}
+	if !strings.Contains(rec.Body.String(), "sudo password has not been configured") {
+		t.Fatalf("expected safe missing-password error, got %s", rec.Body.String())
 	}
 }

@@ -4,6 +4,7 @@ type ToolField struct {
 	Type           string   `json:"type"`
 	Description    string   `json:"description,omitempty"`
 	Required       bool     `json:"required,omitempty"`
+	Nullable       bool     `json:"-"`
 	Enum           []string `json:"enum,omitempty"`
 	Minimum        *int     `json:"minimum,omitempty"`
 	Maximum        *int     `json:"maximum,omitempty"`
@@ -20,6 +21,7 @@ type ToolField struct {
 }
 
 type Tool struct {
+	Risk        string               `json:"-"`
 	Name        string               `json:"name"`
 	Description string               `json:"description"`
 	InputSchema map[string]any       `json:"inputSchema"`
@@ -32,7 +34,13 @@ func fieldSchema(fields map[string]ToolField) map[string]any {
 	properties := make(map[string]any, len(fields))
 	required := make([]string, 0)
 	for name, field := range fields {
-		property := map[string]any{"type": field.Type}
+		property := map[string]any{}
+		if field.Type != "any" {
+			property["type"] = field.Type
+		}
+		if field.Nullable {
+			property["type"] = []string{field.Type, "null"}
+		}
 		if field.Description != "" {
 			property["description"] = field.Description
 		}

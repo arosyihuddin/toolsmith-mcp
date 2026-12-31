@@ -1,28 +1,112 @@
 package controlplane
 
 import (
+	"context"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 )
 
 type API struct {
-	manager *Manager
-	token   string
-	tools   map[string]string
-	fields  map[string]map[string]bool
+	mu            sync.RWMutex
+	upstreamNames map[string]bool
+	manager       *Manager
+	token         string
+	tools         map[string]string
+	fields        map[string]map[string]bool
 }
 
 func NewAPI(m *Manager, token string, tools map[string]string, fields ...map[string]map[string]bool) http.Handler {
-	a := &API{manager: m, token: token, tools: tools}
+	a := &API{manager: m, token: token, tools: tools, upstreamNames: map[string]bool{}}
+	for name := range tools {
+		if strings.Contains(name, "__") {
+			a.upstreamNames[name] = true
+		}
+	}
 	if len(fields) > 0 {
 		a.fields = fields[0]
 	}
 	return a
+}
+func (a *API) catalogSnapshot() (map[string]string, map[string]map[string]bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	tools := make(map[string]string, len(a.tools))
+	for k, v := range a.tools {
+		tools[k] = v
+	}
+	fields := make(map[string]map[string]bool, len(a.fields))
+	for name, items := range a.fields {
+		copyItems := map[string]bool{}
+		for key, value := range items {
+			copyItems[key] = value
+		}
+		fields[name] = copyItems
+	}
+	return tools, fields
+}
+func (a *API) refreshUpstreamCatalog(ctx context.Context) {
+	if a.manager == nil || a.manager.db == nil {
+		return
+	}
+	rows, err := a.manager.db.QueryContext(ctx, `SELECT t.exposed_name,t.input_schema,t.annotations FROM upstream_tools t JOIN upstream_servers s ON s.id=t.server_id WHERE s.enabled=1`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	tools := map[string]string{}
+	fields := map[string]map[string]bool{}
+	for rows.Next() {
+		var name string
+		var schemaRaw, annotationsRaw sql.NullString
+		if rows.Scan(&name, &schemaRaw, &annotationsRaw) != nil {
+			continue
+		}
+		var annotations map[string]any
+		if annotationsRaw.Valid {
+			_ = json.Unmarshal([]byte(annotationsRaw.String), &annotations)
+		}
+		risk := "medium"
+		if annotations["readOnlyHint"] == true {
+			risk = "low"
+		}
+		tools[name] = risk
+		var schema map[string]any
+		if schemaRaw.Valid {
+			_ = json.Unmarshal([]byte(schemaRaw.String), &schema)
+		}
+		props, _ := schema["properties"].(map[string]any)
+		names := map[string]bool{}
+		for key := range props {
+			names[key] = true
+		}
+		fields[name] = names
+	}
+	if rows.Err() != nil {
+		return
+	}
+	a.mu.Lock()
+	for old := range a.upstreamNames {
+		if _, ok := tools[old]; !ok {
+			delete(a.tools, old)
+			delete(a.fields, old)
+		}
+	}
+	for name, risk := range tools {
+		a.tools[name] = risk
+		a.fields[name] = fields[name]
+	}
+	a.upstreamNames = map[string]bool{}
+	for name := range tools {
+		a.upstreamNames[name] = true
+	}
+	a.mu.Unlock()
 }
 func (a *API) validateRule(rule *Rule, names []string) error {
 	if rule == nil {
@@ -31,13 +115,14 @@ func (a *API) validateRule(rule *Rule, names []string) error {
 	if !validRule(*rule) {
 		return fmt.Errorf("Invalid custom permission rule")
 	}
+	_, fieldCatalog := a.catalogSnapshot()
 	for _, condition := range rule.Conditions {
 		if !strings.HasPrefix(condition.Field, "args.") {
 			continue
 		}
 		path := strings.TrimPrefix(condition.Field, "args.")
 		for _, name := range names {
-			if a.fields != nil && !a.fields[name][path] {
+			if fieldCatalog != nil && !fieldCatalog[name][path] {
 				return fmt.Errorf("Field %s is not available on tool %s", condition.Field, name)
 			}
 		}
@@ -54,6 +139,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
+	a.refreshUpstreamCatalog(r.Context())
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	path := strings.TrimSuffix(r.URL.Path, "/")
@@ -72,7 +158,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		section := Section(sectionText)
 		names := []string{}
-		for name, risk := range a.tools {
+		catalog, _ := a.catalogSnapshot()
+		for name, risk := range catalog {
 			if sectionFor(risk) == section {
 				names = append(names, name)
 			}
@@ -81,14 +168,15 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return
 		}
-		if err := a.manager.SetSection(r.Context(), section, body.Permission, body.CustomRule, a.tools); err != nil {
+		if err := a.manager.SetSection(r.Context(), section, body.Permission, body.CustomRule, catalog); err != nil {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, 200, map[string]any{"tools": a.toolPolicies(r)})
 	case strings.HasPrefix(path, "/api/tools/") && r.Method == http.MethodPatch:
 		name := strings.TrimPrefix(path, "/api/tools/")
-		if _, ok := a.tools[name]; !ok {
+		catalog, _ := a.catalogSnapshot()
+		if _, ok := catalog[name]; !ok {
 			writeJSON(w, 404, map[string]any{"error": "Unknown tool"})
 			return
 		}
@@ -130,7 +218,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": setErr.Error()})
 			return
 		}
-		p, e := a.manager.Policy(r.Context(), name, a.tools[name])
+		p, e := a.manager.Policy(r.Context(), name, catalog[name])
 		if e != nil {
 			writeJSON(w, 500, map[string]any{"error": e.Error()})
 			return
@@ -189,7 +277,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func (a *API) toolPolicies(r *http.Request) []ToolPolicy {
 	out := []ToolPolicy{}
-	for name, risk := range a.tools {
+	catalog, _ := a.catalogSnapshot()
+	for name, risk := range catalog {
 		p, e := a.manager.Policy(r.Context(), name, risk)
 		if e == nil {
 			out = append(out, p)

@@ -123,11 +123,15 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		result = map[string]any{}
 	case "tools/list":
+		if err := s.registry.RefreshUpstream(r.Context()); err != nil {
+			rpcErr = &rpcError{Code: -32603, Message: "Upstream discovery failed"}
+			break
+		}
 		tools := s.registry.List()
 		if s.policy != nil {
 			visible := make([]Tool, 0, len(tools))
 			for _, tool := range tools {
-				p, err := s.policy.Policy(r.Context(), tool.Name, toolRisk(tool.Name))
+				p, err := s.policy.Policy(r.Context(), tool.Name, s.registry.Risk(tool.Name))
 				if err != nil {
 					rpcErr = &rpcError{Code: -32603, Message: "Control-plane lookup failed"}
 					break
@@ -176,7 +180,7 @@ func mcpClientKey(r *http.Request) string {
 	return r.RemoteAddr
 }
 func (s *Server) callContext(r *http.Request) context.Context {
-	ctx := r.Context()
+	ctx := context.WithValue(r.Context(), sessionContextKey{}, mcpClientKey(r))
 	if value, ok := s.clientInfo.Load(mcpClientKey(r)); ok {
 		ctx = context.WithValue(ctx, browserCallerContextKey{}, value)
 	}
@@ -203,12 +207,12 @@ func (s *Server) callTool(r *http.Request, requestID any, name string, args map[
 		return nil, err
 	}
 	if s.policy == nil {
-		if toolRisk(name) == "high" {
+		if s.registry.Risk(name) == "high" {
 			return nil, errors.New("mutating tool is disabled because the Toolsmith control-plane is unavailable")
 		}
 		return s.registry.Call(s.callContext(r), name, args)
 	}
-	policy, err := s.policy.Policy(r.Context(), name, toolRisk(name))
+	policy, err := s.policy.Policy(r.Context(), name, s.registry.Risk(name))
 	if err != nil {
 		return nil, fmt.Errorf("control-plane policy unavailable: %w", err)
 	}
@@ -224,6 +228,9 @@ func (s *Server) callTool(r *http.Request, requestID any, name string, args map[
 		_ = s.policy.LogUpdate(context.Background(), logID, status, approval, message, result, time.Since(started).Milliseconds())
 	}
 	decision := s.policy.Decide(policy, args)
+	if decision == controlplane.ActionApproval && name == "sudo_exec" && s.policy.RootCommandRuleMatch(r.Context(), args) {
+		decision = controlplane.ActionAllow
+	}
 	if decision == controlplane.ActionBlock {
 		message := fmt.Sprintf("Tool '%s' is blocked by the Toolsmith permission policy.", name)
 		finish("error", "", message, message)
@@ -234,7 +241,7 @@ func (s *Server) callTool(r *http.Request, requestID any, name string, args map[
 		if policy.Permission == controlplane.Custom {
 			reason = "Custom permission rule requires approval."
 		}
-		approved, status, approvalErr := s.policy.RequestApproval(r.Context(), name, args, toolRisk(name), r.Header.Get("Mcp-Session-Id"), fmt.Sprint(requestID), reason, 10*time.Minute)
+		approved, status, approvalErr := s.policy.RequestApproval(r.Context(), name, args, s.registry.Risk(name), r.Header.Get("Mcp-Session-Id"), fmt.Sprint(requestID), reason, 10*time.Minute)
 		if approvalErr != nil || !approved {
 			message := "Operation was not approved."
 			switch status {

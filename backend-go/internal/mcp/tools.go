@@ -27,6 +27,7 @@ type ToolConfig struct {
 	DB        *sql.DB
 	Policy    *controlplane.Manager
 	Browser   *browserclient.Manager
+	Upstream  *UpstreamLifecycle
 }
 
 func RegisterCoreTools(config ToolConfig) (*Registry, error) {
@@ -39,6 +40,9 @@ func RegisterCoreTools(config ToolConfig) (*Registry, error) {
 		config.Workspace = filepath.Clean(config.Workspace)
 	}
 	registry := NewRegistry()
+	if config.Upstream != nil {
+		registry.upstream = config.Upstream.manager
+	}
 	defs := toolDefinitions()
 	handlers := []Handler{
 		func(_ context.Context, args map[string]any) (any, error) { return readTool(config, args) },
@@ -112,6 +116,14 @@ func RegisterCoreTools(config ToolConfig) (*Registry, error) {
 		if err := registerBrowserTools(registry, config, config.Browser); err != nil {
 			return nil, err
 		}
+	}
+	if config.Upstream != nil {
+		if err := config.Upstream.manager.register(context.Background(), registry); err != nil {
+			return nil, err
+		}
+	}
+	if err := registerAgentTools(registry, config); err != nil {
+		return nil, err
 	}
 	for _, name := range []string{"brave_container_list", "brave_container_new_tab"} {
 		toolName := name

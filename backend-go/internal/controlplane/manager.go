@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -521,4 +522,51 @@ func (m *Manager) ClearApprovals() { m.mu.Lock(); defer m.mu.Unlock(); m.finishe
 func (m *Manager) Exposed(ctx context.Context, name string) (bool, error) {
 	p, e := m.Policy(ctx, name, "low")
 	return p.Exposed, e
+}
+
+// RootCommandRuleMatch reports whether an exact enabled root command rule exists.
+func (m *Manager) RootCommandRuleMatch(ctx context.Context, args map[string]any) bool {
+	command, _ := args["command"].(string)
+	values, ok := args["args"].([]any)
+	if !ok {
+		return false
+	}
+	list := make([]string, 0, len(values))
+	for _, value := range values {
+		item, ok := value.(string)
+		if !ok {
+			return false
+		}
+		list = append(list, item)
+	}
+	var raw string
+	if err := m.db.QueryRowContext(ctx, `SELECT value FROM workspace_prefs WHERE key='root-command-config'`).Scan(&raw); err != nil {
+		return false
+	}
+	var config struct {
+		Rules []struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+			Enabled bool     `json:"enabled"`
+		} `json:"rules"`
+	}
+	if json.Unmarshal([]byte(raw), &config) != nil {
+		return false
+	}
+	matches := 0
+	for _, rule := range config.Rules {
+		if rule.Enabled && filepath.Base(rule.Command) == command && len(rule.Args) == len(list) {
+			equal := true
+			for i := range list {
+				if rule.Args[i] != list[i] {
+					equal = false
+					break
+				}
+			}
+			if equal {
+				matches++
+			}
+		}
+	}
+	return matches == 1
 }

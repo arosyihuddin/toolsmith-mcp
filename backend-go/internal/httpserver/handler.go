@@ -29,8 +29,9 @@ func NewHandler(uiDir string) http.Handler {
 
 // NewHandlerWithStore adds the SQLite-backed Brain and dashboard event streams.
 type ApplicationHandler struct {
-	handler http.Handler
-	browser *browserclient.Manager
+	handler  http.Handler
+	browser  *browserclient.Manager
+	upstream *coremcp.UpstreamLifecycle
 }
 
 func (h *ApplicationHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +41,10 @@ func (h *ApplicationHandler) Close() {
 	if h.browser != nil {
 		h.browser.DisposeAll()
 	}
+	if h.upstream != nil {
+		h.upstream.Close()
+	}
+	coremcp.CloseTunnels()
 }
 
 func NewHandlerWithStore(uiDir string, store *database.Store, bus *events.Bus) *ApplicationHandler {
@@ -61,6 +66,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 		db = store.DB()
 	}
 	browserManager := browserclient.NewManager(os.Getenv("TOOLSMITH_API_TOKEN"), db)
+	upstreamManager := coremcp.NewUpstreamManager(db)
 	if store != nil {
 		policies = controlplane.New(store.DB(), bus)
 	}
@@ -69,7 +75,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 			return store.DB()
 		}
 		return nil
-	}(), Policy: policies, Browser: browserManager})
+	}(), Policy: policies, Browser: browserManager, Upstream: upstreamManager})
 	var mcpHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "MCP core tools unavailable", http.StatusServiceUnavailable)
 	})
@@ -95,7 +101,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 		known := map[string]string{}
 		fields := map[string]map[string]bool{}
 		for _, tool := range registry.List() {
-			known[tool.Name] = coremcp.Risk(tool.Name)
+			known[tool.Name] = registry.Risk(tool.Name)
 			fields[tool.Name] = map[string]bool{}
 			for name := range tool.Fields {
 				fields[tool.Name][name] = true
@@ -104,7 +110,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 		mux.Handle("/api/", controlplane.NewAPI(policies, os.Getenv("TOOLSMITH_API_TOKEN"), known, fields))
 	}
 	mux.Handle("/", files)
-	return &ApplicationHandler{handler: mux, browser: browserManager}
+	return &ApplicationHandler{handler: mux, browser: browserManager, upstream: upstreamManager}
 }
 
 func health(w http.ResponseWriter, r *http.Request) {

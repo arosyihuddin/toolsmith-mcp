@@ -264,3 +264,26 @@ func TestCustomRuleRejectsUnknownArgumentField(t *testing.T) {
 		t.Fatalf("unknown custom field accepted: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestRootCommandRuleMatchRequiresOneExactEnabledRule(t *testing.T) {
+	ctx := context.Background()
+	store, err := database.OpenPath(ctx, filepath.Join(t.TempDir(), "root-rules.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	manager := New(store.DB())
+	config := `{"rules":[{"command":"systemctl","args":["restart","sshd.service"],"enabled":true},{"command":"reboot","args":["now"],"enabled":false}]}`
+	if _, err := store.DB().Exec(`INSERT INTO workspace_prefs(key,value,updated_at) VALUES('root-command-config',?,'now')`, config); err != nil {
+		t.Fatal(err)
+	}
+	if !manager.RootCommandRuleMatch(ctx, map[string]any{"command": "systemctl", "args": []any{"restart", "sshd.service"}}) {
+		t.Fatal("exact enabled root rule did not match")
+	}
+	if manager.RootCommandRuleMatch(ctx, map[string]any{"command": "systemctl", "args": []any{"restart", "other.service"}}) {
+		t.Fatal("non-exact args matched")
+	}
+	if manager.RootCommandRuleMatch(ctx, map[string]any{"command": "reboot", "args": []any{"now"}}) {
+		t.Fatal("disabled rule matched")
+	}
+}

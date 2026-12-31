@@ -18,6 +18,9 @@ const computerTools = [
   "window_active",
   "app_list",
   "screenshot",
+  "keyboard_type",
+  "keyboard_shortcut",
+  "shortcut",
 ] as const;
 
 const systemTools = ["system_info", "hardware_info", "capabilities"] as const;

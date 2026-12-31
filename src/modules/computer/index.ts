@@ -18,3 +18,11 @@ export async function activeWindow() {
   if (platform !== "linux") throw new Error("Active window lookup is only supported on Linux");
   return linux.activeWindow();
 }
+export async function keyboardType(text: string) {
+  if (platform !== "linux") throw new Error("Desktop keyboard typing is only supported on Linux");
+  return linux.keyboardType(text);
+}
+export async function keyboardShortcut(shortcut: string) {
+  if (platform !== "linux") throw new Error("Desktop keyboard shortcuts are only supported on Linux");
+  return linux.keyboardShortcut(shortcut);
+}

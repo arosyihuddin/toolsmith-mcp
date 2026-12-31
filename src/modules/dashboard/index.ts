@@ -13,6 +13,7 @@ import { handleCredentialsApi } from "./credentials-api";
 import { handleRemoteDesktopApi } from "./remote-desktop-api";
 import { handleProjectsApi } from "./projects-api";
 import { handleSkillsApi } from "./skills-api";
+import { handleShortcutsApi } from "./shortcuts-api";
 import { handleConnectionsApi } from "./connections-api";
 
 export async function handleDashboardRequest(request: Request): Promise<Response> {
@@ -66,6 +67,9 @@ export async function handleDashboardRequest(request: Request): Promise<Response
 
   const skillsResponse = await handleSkillsApi(request, url);
   if (skillsResponse) return skillsResponse;
+
+  const shortcutsResponse = await handleShortcutsApi(request, url);
+  if (shortcutsResponse) return shortcutsResponse;
 
   const projectsResponse = await handleProjectsApi(request, url);
   if (projectsResponse) return projectsResponse;

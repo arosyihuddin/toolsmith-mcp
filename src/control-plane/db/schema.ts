@@ -365,3 +365,12 @@ export const mcpConnections = sqliteTable(
   },
   (table) => [index("idx_mcp_connections_connected").on(table.connectedAt)],
 );
+
+/** Named keyboard shortcuts; the unique index on lower(name) is in migration 0008. */
+export const keyboardShortcuts = sqliteTable("keyboard_shortcuts", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  keys: text("keys").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});

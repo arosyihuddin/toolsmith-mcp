@@ -145,6 +145,9 @@ const staticTools: Omit<
     "low",
     "Capture the current desktop screen as a PNG. Requires an interactive GUI session.",
   ],
+  ["keyboard_type", "Computer", "medium", "Type text into the focused desktop window (GUI automation, not the browser)."],
+  ["keyboard_shortcut", "Computer", "medium", "Press a keyboard shortcut like ctrl+shift+t in the focused desktop window (GUI automation, not the browser)."],
+  ["shortcut", "Computer", "medium", "List, add, run, or remove saved keyboard shortcuts."],
   ["brave_container_list", "Brave", "low", "List Brave containers from user profile Preferences files (names and IDs only)."],
   ["brave_container_new_tab", "Brave", "medium", "Open a URL in a new tab inside a validated Brave container."],
   [
@@ -251,7 +254,7 @@ const staticTools: Omit<
 function categoryForTool(name: string): ToolCategory {
   if (["system_info", "hardware_info", "capabilities"].includes(name))
     return "system_diagnostics";
-  if (/^(window_|app_list|mouse_|keyboard_|screenshot$)/.test(name))
+  if (/^(window_|app_list|mouse_|keyboard_|shortcut$|screenshot$)/.test(name))
     return "desktop_automation";
   if (name.startsWith("browser_") || name.startsWith("brave_container_")) return "browser_automation";
   if (["fs_find", "fs_grep", "read", "glob", "grep", "find"].includes(name))

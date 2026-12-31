@@ -17,8 +17,6 @@ func TestMCPRouteInitializeToolsListAndRead(t *testing.T) {
 	}
 	t.Setenv("TOOLSMITH_API_TOKEN", "test-token")
 	t.Setenv("TOOLSMITH_DEFAULT_CWD", workspace)
-	t.Setenv("TOOLSMITH_GO_ALLOW_WRITE", "")
-	t.Setenv("TOOLSMITH_GO_ALLOW_BASH", "")
 	handler := NewHandler(t.TempDir())
 
 	request := func(payload string) *httptest.ResponseRecorder {

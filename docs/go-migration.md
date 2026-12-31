@@ -91,28 +91,34 @@ Checklist:
 - [x] Terapkan akses descriptor-relative Linux menggunakan `openat` per komponen,
       `O_NOFOLLOW`, dan operasi rename relatif descriptor; ini padanan aman untuk
       kebutuhan `RESOLVE_NO_SYMLINKS` tanpa dependency eksternal.
-- [ ] Integrasikan permission, exposure, approval, dan logging control-plane yang
-      sama dengan TypeScript. Sampai Fase 2, `write` dan `bash` fail-closed secara
-      default; hanya dapat diaktifkan eksplisit lewat env khusus Go untuk pengujian
-      lokal tepercaya. API token MCP wajib tersedia melalui environment.
+- [x] Integrasikan control-plane SQLite: per-tool defaults, section policy,
+      override, exposure, custom rule, approval gate, dan call logs untuk tool inti.
+      `write`/`bash` sekarang selalu melewati gate approval/blocked; env opt-in Fase 1
+      sudah dihapus. Tanpa store/control-plane, tool mutatif fail-closed.
 - [x] Tambahkan regression tests untuk symlink/path traversal, schema, tool calls,
       timeout/output cap, auth, dan error/transport dasar. Race stress testing masih
       perlu ditambahkan.
-- [ ] Lakukan parity penuh dengan implementasi TypeScript, termasuk session cwd,
-      approval, exposure state, logging, dan konfigurasi YAML.
+- [ ] Lengkapi parity tool runtime: per-session cwd, seluruh tool catalog dan
+      upstream tools, serta konfigurasi YAML. Approval/exposure/logging baseline
+      sudah terpasang untuk empat tool inti.
 
-**Implementasi Fase 1 saat ini:** HTTP endpoint membaca `TOOLSMITH_API_TOKEN`,
-`TOOLSMITH_DEFAULT_CWD`, `MCP_HTTP_PATH`, `TOOLSMITH_GO_ALLOW_WRITE`, dan
-`TOOLSMITH_GO_ALLOW_BASH` dari environment. `write`/`bash` dinonaktifkan kecuali
-flag khusus bernilai `1`; flag ini bukan pengganti permission/approval control-plane.
-Akses file Linux menolak symlink pada setiap komponen path. Build non-Linux tetap
+**Implementasi Go saat ini:** HTTP endpoint membaca `TOOLSMITH_API_TOKEN`,
+`TOOLSMITH_DEFAULT_CWD`, dan `MCP_HTTP_PATH` dari environment. API control-plane
+minimal tersedia pada `/api/tools`, `/api/tools/:name`, `/api/tools/sections/:section/permission`,
+`/api/approvals`, `/api/approvals/:id/approve|deny`, `/api/approvals/clear`, dan
+`/api/tool-calls`. Semua endpoint memakai Bearer API token. Approval menunggu maksimal
+10 menit, mendukung cancel request, dan riwayat selesai dibatasi 200 item di memory.
+Approval dan call-log changes juga mem-publish dashboard events. `/api/tools` hanya
+menampilkan empat core tools; `/api/tool-calls` saat ini mengembalikan 50 log terbaru
+tanpa filter/pagination. Custom rule validation mengecek field args terhadap schema
+empat tool inti. Akses file Linux menolak symlink pada setiap komponen path. Build non-Linux tetap
 compile tetapi operasi secure filesystem mengembalikan unsupported sampai backend
 platform masing-masing tersedia.
 
 **Kriteria selesai:** klien MCP dapat initialize dan menjalankan tool inti melalui
 Go; jalur yang ditolak oleh policy lama tetap ditolak.
 
-### Fase 2 — persistence, control-plane, dan Brain events
+### Fase 2 — persistence dan Brain events
 
 **Tujuan:** port state dan API yang membutuhkan persistence tanpa kehilangan atau
 merusak data yang sudah ada.
@@ -139,13 +145,11 @@ Checklist:
       event bus (termasuk `brain.updated`) dan heartbeat; dilindungi Bearer token.
 - [x] Tambahkan shutdown signal untuk menutup subscriber SSE sebelum HTTP graceful
       shutdown, sehingga koneksi stream tidak menahan server hidup.
-- [ ] Port tool catalog, exposure, permission, custom rules, approval state, dan
-      call logs beserta enforcement yang sama dengan TypeScript.
 - [ ] Port API project/skills/credentials/upstream dan seluruh Brain journal,
       hub/replica exchange, pairing, conflict resolution, dan scheduler.
 - [ ] Lengkapi dashboard SSE telemetry/process metrics serta `/api/events/watch`
-      topic collectors; saat ini snapshot approvals masih array kosong dan tidak
-      ada collectors.
+      topic collectors; snapshot approvals dan event approval/call-log sudah tersedia,
+      tetapi collectors lain belum dipindahkan.
 - [ ] Uji concurrency/stress, crash recovery, WAL recovery, data terenkripsi,
       upgrade fixture database nyata yang disalin, dan rollback.
 - [ ] Rencanakan backup, cutover, dan rollback sebelum database produksi disentuh.
@@ -165,15 +169,60 @@ tidak ada database produksi yang dibuka atau diubah.
 **Batas kompatibilitas saat ini:** SSE Brain watch sudah memiliki wire format dan
 autentikasi dasar TypeScript, tetapi belum ada operasi Go yang menulis Brain journal
 atau memanggil event bus dari write path; belum ada exchange/pairing/replica worker.
-`/api/events` hanya baseline event stream: tidak mengirim telemetry, process metrics,
-approval aktual, atau `watch.data` topic. Endpoint tersebut belum menggantikan
-seluruh dashboard event API.
+`/api/events` masih baseline event stream: tidak mengirim telemetry, process metrics,
+atau `watch.data` topic. Endpoint tersebut belum menggantikan seluruh dashboard event API.
+Control-plane juga belum menyediakan bulk tool API, tool catalog lengkap, log search/filter/pagination,
+atau persistent approval history (approval state TypeScript juga in-memory).
 
 **Kriteria fase ini:** Go dapat membaca/menulis database sementara dengan skema dan
 migration journal kompatibel, FTS5 berfungsi, serta endpoint SSE dasar teruji tanpa
 menyentuh database produksi. Ini belum berarti parity control-plane/Brain selesai.
 
-### Fase 3 — runtime OS, terminal, dan server collectors
+### Fase 3 — control-plane permissions, approvals, dan call logs
+
+**Tujuan:** pindahkan policy enforcement TypeScript ke Go agar semua tool mutatif
+menggunakan permission store yang sama, bukan env opt-in sementara.
+
+Checklist:
+
+- [x] Implementasikan permission mode `always_allow`, `require_approval`, `blocked`,
+      dan `custom`; default per tool, section (`read_only`, `edit_delete`, `other`),
+      per-tool override, reset override, dan always-ask `browser_upload_file`.
+- [x] Pertahankan default `always_allow` untuk tool workflow, `keyboard_*`, `mouse_*`,
+      `brave_container_list`, dan `brave_container_new_tab`. Tool selain empat core
+      belum terdaftar di Go MCP registry.
+- [x] Port custom-rule v1: all/any, allow/require_approval/block, fallback action,
+      tool.name/tool.risk/args paths, operators equals/contains/prefix/suffix/numeric,
+      exists, in/not_in, serta validasi field terhadap schema empat core tools.
+- [x] Enforce exposure saat `tools/list` dan `tools/call`; perubahan exposure/permission
+      tersedia melalui API control-plane.
+- [x] Port approval lifecycle: pending, approve, deny, expire (10 menit), cancel saat
+      request dibatalkan, 200 history entries, dan approval endpoint.
+- [x] Port call log persistence ke tabel `tool_call_logs`: request/session ID, args,
+      status, approval, duration, result/error; event created/updated dipublikasikan
+      ke dashboard SSE.
+- [x] Hapus `TOOLSMITH_GO_ALLOW_WRITE` dan `TOOLSMITH_GO_ALLOW_BASH`; `write` dan
+      `bash` sekarang fail-closed bila control-plane tidak tersedia dan memerlukan
+      approval atau policy allow yang eksplisit.
+- [x] Uji nyata database sementara: write approved, bash denied, exposure hide,
+      permission reset, custom-rule allow, section policy, call logs, dan SSE events.
+- [ ] Lengkapi bulk tool API, seluruh catalog/upstream policy, log filtering/search/
+      pagination, session-scoped policy/cwd, dan kompatibilitas autentikasi dashboard.
+
+**API Go saat ini:** `/api/tools`, `/api/tools/:name`,
+`/api/tools/sections/:section/permission`, `/api/approvals`,
+`/api/approvals/:id/approve|deny`, `/api/approvals/clear`, dan `/api/tool-calls`.
+Semua memakai Bearer `TOOLSMITH_API_TOKEN`. Approval state sama seperti TypeScript
+masih in-memory; tool config, permission group, dan call logs tetap tersimpan di
+SQLite yang sudah ada. Custom-rule conditions divalidasi terhadap schema tool inti.
+
+**Batas parity:** tool catalog Go baru berisi `read`, `write`, `bash`, `fs_find`;
+policy default keyboard/mouse/Brave sudah disiapkan tetapi implementasi tool belum
+ada. `/api/tool-calls` saat ini hanya mengembalikan 50 terbaru, belum ada filtering
+atau pagination. Bulk settings, root-command whitelist, upstream tools, dashboard
+session auth, dan seluruh admin response metadata belum dipindahkan.
+
+### Fase 4 — runtime OS, terminal, dan server collectors
 
 **Tujuan:** port lifecycle resource dan capability host dengan ownership serta
 cleanup yang benar.
@@ -201,7 +250,7 @@ Checklist:
 **Kriteria selesai:** domain runtime yang dipindahkan memiliki parity dan regression
 coverage, termasuk shutdown serta kegagalan eksternal.
 
-### Fase 4 — CLI, release, instalasi, dan cutover
+### Fase 5 — CLI, release, instalasi, dan cutover
 
 **Tujuan:** membuat Go binary dapat didistribusikan dan dikelola dengan aman.
 

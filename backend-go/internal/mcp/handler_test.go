@@ -2,7 +2,15 @@ package mcp
 
 import (
 	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
 	"encoding/json"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -71,5 +79,86 @@ func TestMCPRejectsUnauthorizedAndBadMethods(t *testing.T) {
 	server.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405, got %d", rec.Code)
+	}
+}
+
+func TestWriteRequiresAndCompletesLiveApproval(t *testing.T) {
+	ctx := context.Background()
+	store, err := database.OpenPath(ctx, filepath.Join(t.TempDir(), "control-plane.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	workspace := t.TempDir()
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := controlplane.New(store.DB())
+	server := NewServer(registry, "secret", manager)
+	api := controlplane.NewAPI(manager, "secret", map[string]string{"read": "low", "write": "high", "bash": "high", "fs_find": "low"})
+	payload := `{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"write","arguments":{"path":"approved.txt","content":"approval passed"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(payload))
+	req.Header.Set("Authorization", "Bearer secret")
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { rec := httptest.NewRecorder(); server.Handler().ServeHTTP(rec, req); result <- rec }()
+	var approval controlplane.Approval
+	for i := 0; i < 100; i++ {
+		items := manager.ListApprovals()
+		if len(items) > 0 {
+			approval = items[0]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if approval.ID == "" {
+		t.Fatal("write did not enter approval flow")
+	}
+	if approval.Tool != "write" || approval.Status != "pending" {
+		t.Fatalf("unexpected approval: %#v", approval)
+	}
+	approveReq := httptest.NewRequest(http.MethodPost, "/api/approvals/"+approval.ID+"/approve", nil)
+	approveReq.Header.Set("Authorization", "Bearer secret")
+	approveRec := httptest.NewRecorder()
+	api.ServeHTTP(approveRec, approveReq)
+	if approveRec.Code != 200 {
+		t.Fatalf("approve endpoint status=%d body=%s", approveRec.Code, approveRec.Body.String())
+	}
+	select {
+	case response := <-result:
+		if response.Code != 200 || !strings.Contains(response.Body.String(), "bytes_written") {
+			t.Fatalf("MCP response=%d %s", response.Code, response.Body.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("approved write did not resume")
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, "approved.txt"))
+	if err != nil || string(data) != "approval passed" {
+		t.Fatalf("write result=%q err=%v", data, err)
+	}
+	logs, err := manager.Logs(ctx, 10)
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("logs=%v err=%v", logs, err)
+	}
+	if logs[0]["status"] != "success" || logs[0]["toolName"] != "write" {
+		t.Fatalf("unexpected final log: %#v", logs[0])
+	}
+}
+
+func TestMutatingToolFailsClosedWithoutControlPlane(t *testing.T) {
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(registry, "secret")
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"write","arguments":{"path":"unsafe.txt","content":"no"}}}`))
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), "control-plane is unavailable") {
+		t.Fatalf("mutating tool did not fail closed: %s", rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(t.TempDir(), "unsafe.txt")); err == nil {
+		t.Fatal("unexpected file creation")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/brainwatch"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/dashboardevents"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
@@ -38,16 +39,20 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) http.Handl
 	if workspace == "" {
 		workspace, _ = os.Getwd()
 	}
-	registry, registryErr := coremcp.RegisterCoreTools(coremcp.ToolConfig{
-		Workspace:  workspace,
-		AllowWrite: os.Getenv("TOOLSMITH_GO_ALLOW_WRITE") == "1",
-		AllowBash:  os.Getenv("TOOLSMITH_GO_ALLOW_BASH") == "1",
-	})
+	var policies *controlplane.Manager
+	if store != nil {
+		policies = controlplane.New(store.DB(), bus)
+	}
+	registry, registryErr := coremcp.RegisterCoreTools(coremcp.ToolConfig{Workspace: workspace})
 	var mcpHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "MCP core tools unavailable", http.StatusServiceUnavailable)
 	})
 	if registryErr == nil {
-		mcpHandler = coremcp.NewServer(registry, os.Getenv("TOOLSMITH_API_TOKEN")).Handler()
+		if policies != nil {
+			mcpHandler = coremcp.NewServer(registry, os.Getenv("TOOLSMITH_API_TOKEN"), policies).Handler()
+		} else {
+			mcpHandler = coremcp.NewServer(registry, os.Getenv("TOOLSMITH_API_TOKEN")).Handler()
+		}
 	}
 	mcpPath := os.Getenv("MCP_HTTP_PATH")
 	if mcpPath == "" || !strings.HasPrefix(mcpPath, "/") {
@@ -59,7 +64,10 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) http.Handl
 	mux.Handle(mcpPath, mcpHandler)
 	if store != nil && bus != nil {
 		mux.Handle("/brain/v1/watch", brainwatch.New(store, bus))
-		mux.Handle("/api/events", dashboardevents.New(store, bus, os.Getenv("TOOLSMITH_API_TOKEN")))
+		mux.Handle("/api/events", dashboardevents.New(store, bus, os.Getenv("TOOLSMITH_API_TOKEN"), policies))
+		known := map[string]string{"read": "low", "write": "high", "bash": "high", "fs_find": "low"}
+		fields := map[string]map[string]bool{"read": {"path": true, "start_line": true, "end_line": true}, "write": {"path": true, "content": true}, "bash": {"command": true, "workdir": true, "timeout_ms": true}, "fs_find": {"pattern": true, "path": true, "type": true, "hidden": true, "max_results": true, "max_depth": true}}
+		mux.Handle("/api/", controlplane.NewAPI(policies, os.Getenv("TOOLSMITH_API_TOKEN"), known, fields))
 	}
 	mux.Handle("/", files)
 	return mux

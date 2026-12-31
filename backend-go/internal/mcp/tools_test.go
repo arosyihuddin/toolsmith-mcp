@@ -44,16 +44,9 @@ func TestReadToolLineRangeAndFormat(t *testing.T) {
 	}
 }
 
-func TestWriteToolRequiresExplicitOptInAndWritesAtomically(t *testing.T) {
+func TestWriteToolWritesAtomically(t *testing.T) {
 	dir := t.TempDir()
 	registry, err := RegisterCoreTools(ToolConfig{Workspace: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := registry.Call(context.Background(), "write", map[string]any{"path": "sub/file.txt", "content": "hello"}); err == nil {
-		t.Fatal("write should be disabled by default")
-	}
-	registry, err = RegisterCoreTools(ToolConfig{Workspace: dir, AllowWrite: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +116,7 @@ func TestWritePreservesModeAndRejectsFinalSymlink(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
-	registry, err := RegisterCoreTools(ToolConfig{Workspace: workspace, AllowWrite: true})
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: workspace})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +147,7 @@ func TestReadAndWriteRejectSymlinkTraversal(t *testing.T) {
 	outside := t.TempDir()
 	_ = os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o600)
 	_ = os.Symlink(outside, filepath.Join(dir, "linked"))
-	registry, err := RegisterCoreTools(ToolConfig{Workspace: dir, AllowWrite: true})
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,13 +176,17 @@ func TestFindRejectsSymlinkInRootPath(t *testing.T) {
 	}
 }
 
-func TestBashRequiresExplicitOptIn(t *testing.T) {
+func TestBashExecutesAtRegistryLayer(t *testing.T) {
 	registry, err := RegisterCoreTools(ToolConfig{Workspace: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.Call(context.Background(), "bash", map[string]any{"command": "echo unsafe"}); err == nil {
-		t.Fatal("bash should be disabled by default")
+	value, err := registry.Call(context.Background(), "bash", map[string]any{"command": "printf safe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.(map[string]any)["stdout"] != "safe" {
+		t.Fatalf("unexpected bash output: %#v", value)
 	}
 }
 
@@ -204,7 +201,7 @@ func TestCappedBufferLimitsOutput(t *testing.T) {
 }
 
 func TestBashTimeout(t *testing.T) {
-	registry, err := RegisterCoreTools(ToolConfig{Workspace: t.TempDir(), AllowBash: true})
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

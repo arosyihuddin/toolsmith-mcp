@@ -37,6 +37,17 @@ func (r *Registry) List() []Tool {
 	return out
 }
 
+func (r *Registry) Validate(name string, args map[string]any) error {
+	tool, ok := r.tools[name]
+	if !ok {
+		return fmt.Errorf("unknown tool: %s", name)
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	return validateToolArguments(tool, args)
+}
+
 func (r *Registry) Call(ctx context.Context, name string, args map[string]any) (any, error) {
 	handler, ok := r.handlers[name]
 	if !ok {
@@ -45,7 +56,7 @@ func (r *Registry) Call(ctx context.Context, name string, args map[string]any) (
 	if args == nil {
 		args = map[string]any{}
 	}
-	if err := validateToolArguments(r.tools[name], args); err != nil {
+	if err := r.Validate(name, args); err != nil {
 		return nil, err
 	}
 	return handler(ctx, args)

@@ -9,18 +9,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 )
 
 type Handler struct {
-	store *database.Store
-	bus   *events.Bus
-	token string
+	store  *database.Store
+	bus    *events.Bus
+	token  string
+	policy *controlplane.Manager
 }
 
-func New(store *database.Store, bus *events.Bus, token string) *Handler {
-	return &Handler{store: store, bus: bus, token: token}
+func New(store *database.Store, bus *events.Bus, token string, managers ...*controlplane.Manager) *Handler {
+	h := &Handler{store: store, bus: bus, token: token}
+	if len(managers) > 0 {
+		h.policy = managers[0]
+	}
+	return h
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +73,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !send(w, flusher, "stream.ready", map[string]any{"id": streamID, "watch": true}) {
 		return
 	}
-	if !send(w, flusher, "dashboard.snapshot", map[string]any{"approvals": []any{}, "toolCallsToday": calls}) {
+	var approvals any = []any{}
+	if h.policy != nil {
+		approvals = h.policy.ListApprovals()
+	}
+	if !send(w, flusher, "dashboard.snapshot", map[string]any{"approvals": approvals, "toolCallsToday": calls}) {
 		return
 	}
 	ping := time.NewTicker(20 * time.Second)

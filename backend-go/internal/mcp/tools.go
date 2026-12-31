@@ -20,9 +20,7 @@ import (
 )
 
 type ToolConfig struct {
-	Workspace  string
-	AllowWrite bool
-	AllowBash  bool
+	Workspace string
 }
 
 func RegisterCoreTools(config ToolConfig) (*Registry, error) {
@@ -197,9 +195,6 @@ func parseLineRange(path string) (string, int, int, bool, error) {
 }
 
 func writeTool(config ToolConfig, args map[string]any) (any, error) {
-	if !config.AllowWrite {
-		return nil, fmt.Errorf("write is disabled until Toolsmith Go permission/approval integration is available; set TOOLSMITH_GO_ALLOW_WRITE=1 only for trusted local testing")
-	}
 	path, err := stringArg(args, "path", true)
 	if err != nil {
 		return nil, err
@@ -257,9 +252,6 @@ func terminateProcessGroup(pid int) {
 func bashTool(ctx context.Context, config ToolConfig, args map[string]any) (any, error) {
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("Command aborted before start.")
-	}
-	if !config.AllowBash {
-		return nil, fmt.Errorf("bash is disabled until Toolsmith Go permission/approval integration is available; set TOOLSMITH_GO_ALLOW_BASH=1 only for trusted local testing")
 	}
 	command, err := stringArg(args, "command", true)
 	if err != nil {

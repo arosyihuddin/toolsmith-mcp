@@ -1,11 +1,17 @@
 package mcp
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
 )
 
 const maxRequestBytes = 1 << 20
@@ -33,10 +39,15 @@ type Server struct {
 	token    string
 	name     string
 	version  string
+	policy   *controlplane.Manager
 }
 
-func NewServer(registry *Registry, token string) *Server {
-	return &Server{registry: registry, token: token, name: "toolsmith-mcp-server", version: "0.13.7-go"}
+func NewServer(registry *Registry, token string, managers ...*controlplane.Manager) *Server {
+	s := &Server{registry: registry, token: token, name: "toolsmith-mcp-server", version: "0.13.7-go"}
+	if len(managers) > 0 {
+		s.policy = managers[0]
+	}
+	return s
 }
 
 func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serveHTTP) }
@@ -108,6 +119,20 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		result = map[string]any{}
 	case "tools/list":
 		tools := s.registry.List()
+		if s.policy != nil {
+			visible := make([]Tool, 0, len(tools))
+			for _, tool := range tools {
+				p, err := s.policy.Policy(r.Context(), tool.Name, toolRisk(tool.Name))
+				if err != nil {
+					rpcErr = &rpcError{Code: -32603, Message: "Control-plane lookup failed"}
+					break
+				}
+				if p.Exposed {
+					visible = append(visible, tool)
+				}
+			}
+			tools = visible
+		}
 		result = map[string]any{"tools": tools}
 	case "tools/call":
 		var params struct {
@@ -121,7 +146,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if params.Arguments == nil {
 			params.Arguments = map[string]any{}
 		}
-		value, err := s.registry.Call(r.Context(), params.Name, params.Arguments)
+		value, err := s.callTool(r, id, params.Name, params.Arguments)
 		if err != nil {
 			result = map[string]any{"content": []map[string]string{{"type": "text", "text": err.Error()}}, "isError": true}
 		} else if existing, ok := value.(map[string]any); ok {
@@ -137,6 +162,88 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		rpcErr = &rpcError{Code: -32601, Message: "Method not found"}
 	}
 	s.writeRPC(w, id, result, rpcErr)
+}
+
+func toolRisk(name string) string {
+	switch name {
+	case "read", "fs_find":
+		return "low"
+	case "bash", "write":
+		return "high"
+	default:
+		return "medium"
+	}
+}
+
+func (s *Server) callTool(r *http.Request, requestID any, name string, args map[string]any) (any, error) {
+	if err := s.registry.Validate(name, args); err != nil {
+		return nil, err
+	}
+	if s.policy == nil {
+		if toolRisk(name) == "high" {
+			return nil, errors.New("mutating tool is disabled because the Toolsmith control-plane is unavailable")
+		}
+		return s.registry.Call(r.Context(), name, args)
+	}
+	policy, err := s.policy.Policy(r.Context(), name, toolRisk(name))
+	if err != nil {
+		return nil, fmt.Errorf("control-plane policy unavailable: %w", err)
+	}
+	if !policy.Exposed {
+		return nil, fmt.Errorf("tool '%s' is not exposed", name)
+	}
+	logID, err := s.policy.LogStart(r.Context(), fmt.Sprint(requestID), r.Header.Get("Mcp-Session-Id"), name, args)
+	if err != nil {
+		return nil, fmt.Errorf("cannot record tool call: %w", err)
+	}
+	started := time.Now()
+	finish := func(status, approval, message, result string) {
+		_ = s.policy.LogUpdate(context.Background(), logID, status, approval, message, result, time.Since(started).Milliseconds())
+	}
+	decision := s.policy.Decide(policy, args)
+	if decision == controlplane.ActionBlock {
+		message := fmt.Sprintf("Tool '%s' is blocked by the Toolsmith permission policy.", name)
+		finish("error", "", message, message)
+		return nil, errors.New(message)
+	}
+	if decision == controlplane.ActionApproval {
+		reason := "Tool permission policy requires approval before execution."
+		if policy.Permission == controlplane.Custom {
+			reason = "Custom permission rule requires approval."
+		}
+		approved, status, approvalErr := s.policy.RequestApproval(r.Context(), name, args, toolRisk(name), r.Header.Get("Mcp-Session-Id"), fmt.Sprint(requestID), reason, 10*time.Minute)
+		if approvalErr != nil || !approved {
+			message := "Operation was not approved."
+			switch status {
+			case "denied":
+				message = "Approval denied by user."
+			case "expired":
+				message = "Approval expired."
+			case "cancelled":
+				message = "Approval cancelled."
+			}
+			finish("error", status, message, message)
+			if approvalErr != nil {
+				return nil, approvalErr
+			}
+			return nil, errors.New(message)
+		}
+		_ = s.policy.LogUpdate(r.Context(), logID, "running", "approved", "", "", 0)
+	} else {
+		_ = s.policy.LogUpdate(r.Context(), logID, "running", "", "", "", 0)
+	}
+	value, err := s.registry.Call(r.Context(), name, args)
+	if err != nil {
+		finish("error", "", err.Error(), err.Error())
+		return nil, err
+	}
+	encoded, _ := json.Marshal(value)
+	serialized := string(encoded)
+	if len(serialized) > 20000 {
+		serialized = serialized[:20000] + "…"
+	}
+	finish("success", "", "", serialized)
+	return value, nil
 }
 
 func toolTextResult(value any) map[string]any {

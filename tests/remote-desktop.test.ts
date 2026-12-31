@@ -19,7 +19,10 @@ System:     CachyOS (kernel 7.3, x86_64, pkg=arch)
 GPU/Enc:    renderD128=rw, encoder=sw_h264 (x264), codecs=H264, gbm=yes
 `;
 
-let token = "tok-satu";
+// TailRemote 2.6: the CLI prints a short pairing code; /T/<code> exchanges
+// it for a tr_sess session cookie, which is what requests must carry.
+let token = "KODE01";
+let legacy = false;
 const seen: { cookie: string | null; origin: string | null; path: string }[] = [];
 let fake: ReturnType<typeof Bun.serve>;
 let dir = "";
@@ -32,11 +35,16 @@ beforeAll(() => {
       const url = new URL(req.url);
       const cookie = req.headers.get("cookie");
       seen.push({ cookie, origin: req.headers.get("origin"), path: url.pathname });
-      if (cookie !== "tr_auth=" + token) return Response.json({ error: "Authentication required.", authRequired: true }, { status: 401 });
+      if (url.pathname.startsWith("/T/")) {
+        if (legacy || url.pathname !== "/T/" + token) return new Response("not found", { status: 404 });
+        return new Response(null, { status: 302, headers: { location: "/", "set-cookie": `tr_sess=sess-${token}; Path=/; HttpOnly; SameSite=Strict` } });
+      }
+      const expected = legacy ? "tr_auth=" + token : "tr_sess=sess-" + token;
+      if (cookie !== expected) return Response.json({ error: "Authentication required.", authRequired: true }, { status: 401 });
       if (req.method === "POST" && req.headers.get("origin") !== `http://127.0.0.1:${fake.port}`) {
         return Response.json({ error: "Open this action from TailRemote." }, { status: 403 });
       }
-      const frame = { "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'", "set-cookie": "tr_auth=" + token };
+      const frame = { "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'", "set-cookie": "tr_sess=sess-" + token };
       if (url.pathname === "/") {
         return new Response('<!doctype html><html><head><link rel="stylesheet" href="/style.css" /><script type="module" src="/app.js"></script></head><body></body></html>',
           { headers: { "content-type": "text/html; charset=utf-8", ...frame } });
@@ -190,10 +198,14 @@ describe("remote desktop API", () => {
     expect(res.headers.get("set-cookie")).toBeNull();
     expect(html).toContain(`src="${BASE}/app.js"`);
     expect(html).not.toContain(token);
-    expect(seen.at(-1)!.cookie).toBe("tr_auth=" + token);
+    expect(html).not.toContain("sess-" + token);
+    expect(seen.at(-1)!.cookie).toBe("tr_sess=sess-" + token);
+    // The pairing code was exchanged exactly once; the session is cached.
+    expect(seen.filter((r) => r.path.startsWith("/T/")).length).toBe(1);
 
     const js = await (await call("/api/remote-desktop/view/app.js", { headers: { "x-toolsmith-base": BASE } }))!.text();
     expect(js).toContain("window.__tsPath()");
+    expect(seen.filter((r) => r.path.startsWith("/T/")).length).toBe(1);
   });
 
   test("POST gets TailRemote's own Origin", async () => {
@@ -205,12 +217,34 @@ describe("remote desktop API", () => {
     expect(seen.at(-1)!.origin).toBe(`http://127.0.0.1:${fake.port}`);
   });
 
-  test("re-reads a rotated token once on 401", async () => {
-    token = "tok-dua";
+  test("re-exchanges a rotated pairing code once on 401", async () => {
+    token = "KODE02";
     writeFileSync(join(dir, "token.txt"), token);
+    const exchangesBefore = seen.filter((r) => r.path.startsWith("/T/")).length;
     const res = (await call("/api/remote-desktop/view/api/status"))!;
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ name: "era" });
+    expect(seen.at(-1)!.cookie).toBe("tr_sess=sess-KODE02");
+    expect(seen.filter((r) => r.path.startsWith("/T/")).length).toBe(exchangesBefore + 1);
+  });
+
+  test("falls back to the legacy tr_auth cookie when no session is issued", async () => {
+    legacy = true;
+    token = "token-panjang-legacy";
+    writeFileSync(join(dir, "token.txt"), token);
+    setTailRemoteBinary(join(dir, "tailremote")); // clears cached auth
+    resetRemoteDesktopProxyCache();
+    try {
+      const res = (await call("/api/remote-desktop/view/api/status"))!;
+      expect(res.status).toBe(200);
+      expect(seen.at(-1)!.cookie).toBe("tr_auth=" + token);
+    } finally {
+      legacy = false;
+      token = "KODE02";
+      writeFileSync(join(dir, "token.txt"), token);
+      setTailRemoteBinary(join(dir, "tailremote"));
+      resetRemoteDesktopProxyCache();
+    }
   });
 
   test("rejects path traversal and reports a stopped host", async () => {

@@ -6,9 +6,10 @@
  *     -> toolsmith-mcp /api/remote-desktop/view/...      (Bearer, like every /api)
  *       -> TailRemote Direct Network http://127.0.0.1:<port>/...
  *
- * - Authenticates to TailRemote with the Direct Network token as its own
- *   `tr_auth` cookie, added here; the token never reaches the browser and
- *   TailRemote's Set-Cookie headers are dropped.
+ * - Authenticates to TailRemote server-side: the Direct Network pairing
+ *   code from the CLI is exchanged once for a `tr_sess` session cookie
+ *   (see tailremote.ts), added here; neither the code nor the cookie
+ *   reaches the browser and TailRemote's Set-Cookie headers are dropped.
  * - TailRemote forbids framing (X-Frame-Options: DENY). The proxy allows
  *   framing by the same origin only (the console), keeping the
  *   clickjacking protection against every other site.
@@ -20,7 +21,7 @@
  * TailRemote is AGPL-3.0; this rewriting happens in transit only, and the
  * console links to TailRemote's source next to the viewer.
  */
-import { directToken, forgetDirectToken, tailRemoteStatus, TailRemoteError, unsupportedVersionMessage } from "./tailremote";
+import { directAuthCookie, forgetDirectToken, tailRemoteStatus, TailRemoteError, unsupportedVersionMessage } from "./tailremote";
 
 export const VIEW_PREFIX = "/api/remote-desktop/view";
 const BASE_HEADER = "x-toolsmith-base";
@@ -156,13 +157,13 @@ export async function proxyRemoteDesktopView(request: Request, url: URL): Promis
   const origin = `http://127.0.0.1:${port}`;
   const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
   const send = async (fresh: boolean) => {
-    const token = await directToken(fresh);
+    const cookie = await directAuthCookie(origin, fresh);
     const headers = new Headers();
     for (const key of FORWARD_REQUEST_HEADERS) {
       const value = request.headers.get(key);
       if (value) headers.set(key, value);
     }
-    headers.set("cookie", "tr_auth=" + token);
+    headers.set("cookie", cookie);
     // TailRemote checks Origin on state-changing requests against its own address.
     if (request.method !== "GET" && request.method !== "HEAD") headers.set("origin", origin);
     const timeout = rest.startsWith("/api/files/") ? 10 * 60_000 : 60_000;
@@ -178,7 +179,8 @@ export async function proxyRemoteDesktopView(request: Request, url: URL): Promis
   try {
     upstream = await send(false);
     if (upstream.status === 401) {
-      // Token rotated since it was cached: read it again once.
+      // Pairing code rotated or session revoked since it was cached:
+      // re-read the code and exchange it again once.
       forgetDirectToken();
       await upstream.body?.cancel();
       upstream = await send(true);

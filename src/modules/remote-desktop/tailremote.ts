@@ -2,8 +2,9 @@
  * TailRemote (https://github.com/LewisOrton/tailremote) integration via its
  * CLI. TailRemote offers no library or SDK; the CLI is its supported
  * interface for other programs. Toolsmith never modifies TailRemote: it
- * reads `tailremote status`, starts/stops the host, and reads the Direct
- * Network token so the viewer proxy can authenticate server-side.
+ * reads `tailremote status`, starts/stops the host, and exchanges the Direct
+ * Network pairing code for a session cookie so the viewer proxy can
+ * authenticate server-side.
  */
 import { existsSync } from "node:fs";
 
@@ -67,6 +68,8 @@ let binaryOverride: string | null = null;
 export function setTailRemoteBinary(path: string | null) {
   binaryOverride = path;
   cachedToken = null;
+  cachedAuthCookie = null;
+  authCookieInFlight = null;
 }
 
 export function tailRemoteBinary(): string | null {
@@ -167,12 +170,21 @@ export async function tailRemoteControl(action: "start" | "stop"): Promise<TailR
     throw new TailRemoteError(`tailremote ${action} gagal: ${(err || out).trim().slice(0, 300) || "kode " + code}`);
   }
   cachedToken = null;
+  cachedAuthCookie = null;
   return tailRemoteStatus();
 }
 
-// ---- Direct Network token (never sent to the browser) -------------------
+// ---- Direct Network auth (never sent to the browser) --------------------
+// TailRemote 2.6 changed Direct Network auth: `tailremote direct token` now
+// prints a short pairing code, not a cookie value. Opening /T/<code> once
+// exchanges it for a trusted-device session cookie (`tr_sess`), which is
+// what authenticated requests carry. Older releases printed a long token
+// that was itself the `tr_auth` cookie; that form is kept as a fallback
+// when the exchange yields no session cookie.
 let cachedToken: { value: string; at: number } | null = null;
 const TOKEN_TTL_MS = 60_000;
+let cachedAuthCookie: string | null = null;
+let authCookieInFlight: Promise<string> | null = null;
 
 export async function directToken(fresh = false): Promise<string> {
   if (!fresh && cachedToken && Date.now() - cachedToken.at < TOKEN_TTL_MS) return cachedToken.value;
@@ -187,6 +199,56 @@ export async function directToken(fresh = false): Promise<string> {
   return token;
 }
 
+function sessionCookieFrom(headers: Headers): string | null {
+  const values = typeof headers.getSetCookie === "function"
+    ? headers.getSetCookie()
+    : [headers.get("set-cookie") ?? ""];
+  for (const value of values) {
+    const pair = value.split(";")[0]?.trim() ?? "";
+    if (/^tr_sess=[A-Za-z0-9_-]+$/.test(pair)) return pair;
+  }
+  return null;
+}
+
+async function exchangePairingCode(origin: string, fresh: boolean): Promise<string> {
+  const token = await directToken(fresh);
+  try {
+    const res = await fetch(`${origin}/T/${encodeURIComponent(token)}`, {
+      redirect: "manual",
+      headers: { "user-agent": "Toolsmith Remote Desktop" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const cookie = sessionCookieFrom(res.headers);
+    await res.body?.cancel().catch(() => {});
+    if (cookie) return cookie;
+  } catch {
+    // Fall through to the legacy cookie form below; the proxied request
+    // itself reports an unreachable host with a clearer error.
+  }
+  return "tr_auth=" + token;
+}
+
+/**
+ * Cookie header that authenticates to TailRemote Direct Network at
+ * `origin`, e.g. "tr_sess=...". The exchanged session cookie is cached
+ * until a request is refused (401), so pairing does not mint a new
+ * trusted-device credential per request. Concurrent callers share one
+ * exchange. `fresh` forces a new pairing-code read and exchange.
+ */
+export async function directAuthCookie(origin: string, fresh = false): Promise<string> {
+  if (!fresh && cachedAuthCookie) return cachedAuthCookie;
+  if (!fresh && authCookieInFlight) return authCookieInFlight;
+  const pending = exchangePairingCode(origin, fresh).then((cookie) => {
+    cachedAuthCookie = cookie;
+    return cookie;
+  }).finally(() => {
+    if (authCookieInFlight === pending) authCookieInFlight = null;
+  });
+  authCookieInFlight = pending;
+  return pending;
+}
+
 export function forgetDirectToken() {
   cachedToken = null;
+  cachedAuthCookie = null;
 }

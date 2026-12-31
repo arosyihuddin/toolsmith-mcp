@@ -1,3 +1,4 @@
+import type { MouseButton, ScrollDirection } from "./input";
 import * as linux from "./linux";
 import * as macos from "./macos";
 import * as windows from "./windows";
@@ -25,4 +26,16 @@ export async function keyboardType(text: string) {
 export async function keyboardShortcut(shortcut: string) {
   if (platform !== "linux") throw new Error("Desktop keyboard shortcuts are only supported on Linux");
   return linux.keyboardShortcut(shortcut);
+}
+export async function mouseMove(x: number, y: number, relative?: boolean) {
+  if (platform !== "linux") throw new Error("Desktop mouse control is only supported on Linux");
+  return linux.mouseMove(x, y, relative);
+}
+export async function mouseClick(button?: MouseButton, clicks?: number) {
+  if (platform !== "linux") throw new Error("Desktop mouse control is only supported on Linux");
+  return linux.mouseClick(button, clicks);
+}
+export async function mouseScroll(direction: ScrollDirection, amount?: number) {
+  if (platform !== "linux") throw new Error("Desktop mouse control is only supported on Linux");
+  return linux.mouseScroll(direction, amount);
 }

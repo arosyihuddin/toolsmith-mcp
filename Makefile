@@ -5,7 +5,7 @@ BUN ?= bun
 help:
 	@echo "Toolsmith"
 	@echo ""
-	@echo "  make install    Install per-user under ~/.toolsmith (no sudo)"
+	@echo "  make install    Install per-user under ~/.toolsmith (optional desktop input asks sudo)"
 	@echo "  make update     Update the per-user installation"
 	@echo "  make start      Start the systemd user service"
 	@echo "  make stop       Stop the systemd user service"

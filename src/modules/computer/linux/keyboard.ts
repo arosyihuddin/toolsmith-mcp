@@ -1,42 +1,20 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-
 /**
  * Desktop keyboard input for GUI automation (not browser automation).
  *
- * Backend order, lightest first and no new packages:
- *  1. wtype   (Wayland virtual-keyboard; full Unicode typing)
- *  2. ydotool (uinput daemon; Unicode typing and Linux input keycodes)
- *  3. xdotool (X11 sessions only; under Wayland it reaches XWayland windows only)
- *  4. hyprctl Lua dispatch (Hyprland; registered compositor binds are dispatched
- *     through their configured hl.dsp action, app shortcuts use send_shortcut)
+ * ydotool is the primary backend on every Linux desktop (see ./input.ts).
+ * Fallbacks are used only when ydotool or its daemon is unavailable:
+ *  - wtype   (Wayland virtual-keyboard; full Unicode typing)
+ *  - xdotool (X11 sessions only)
  *
- * The running session is detected first; backends that cannot work on it are skipped.
- *
- * Writing /dev/uinput directly needs write permission on the device node
- * (root-only by default, or a udev rule granting the user access), so it is
- * not used unless a helper above is installed.
- *
- * Go portability: every backend is an external CLI invoked with an argv
- * array, and the key/shortcut mapping is plain data, so a Go port only
- * needs os/exec with the same arguments. No Bun/Node-specific library is
- * involved; a future native /dev/uinput backend would likewise port via
- * plain syscalls in both languages.
+ * ydotool sends real kernel input events, so compositor binds fire on their own.
+ * It sends keycodes (US layout assumed) and can only type ASCII.
  */
+import { defaultDeps, detectSession, sessionEnv, ydotoolReady, YDOTOOL_SETUP, type InputDeps } from "./input";
 
-export type KeyboardBackend = "wtype" | "ydotool" | "xdotool" | "hyprctl";
+export { sessionEnv, detectSession };
+export type KeyboardDeps = InputDeps;
 
-export interface KeyboardDeps {
-  /** Resolve an executable name to a path, or null when not installed. */
-  which: (name: string) => string | null;
-  /** Run argv (never a shell string); resolves on exit code 0. */
-  run: (argv: string[], env: Record<string, string>) => Promise<string | void>;
-  env: Record<string, string | undefined>;
-  /** Hyprland Lua config directory; defaults to ~/.config/hypr/config. */
-  hyprConfigDir?: string;
-  /** Directory holding the Hyprland instance socket, for env discovery. */
-  hyprDir?: string;
-  uid?: number;
-}
+export type KeyboardBackend = "wtype" | "ydotool" | "xdotool";
 
 const MODIFIERS: Record<string, string> = {
   ctrl: "CTRL", control: "CTRL",
@@ -101,213 +79,14 @@ export function parseShortcut(shortcut: string): { modifiers: string[]; key: str
   return { modifiers, key };
 }
 
-/** Fill in GUI session env the Toolsmith service may not inherit. */
-export function sessionEnv(deps: KeyboardDeps): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(deps.env)) if (value) env[name] = value;
-  const uid = deps.uid ?? (typeof process.getuid === "function" ? process.getuid() : 1000);
-  if (!env.XDG_RUNTIME_DIR) env.XDG_RUNTIME_DIR = `/run/user/${uid}`;
-  const desktops = desktopNames(env);
-  if (!env.WAYLAND_DISPLAY && env.XDG_SESSION_TYPE !== "x11") {
-    try {
-      const sockets = readdirSync(env.XDG_RUNTIME_DIR)
-        .filter((name) => /^wayland-\d+$/.test(name))
-        .sort((a, b) => Number(a.slice(8)) - Number(b.slice(8)));
-      const socket = sockets.find((name) => existsSync(`${env.XDG_RUNTIME_DIR}/${name}`));
-      if (socket) env.WAYLAND_DISPLAY = socket;
-    } catch { /* no accessible Wayland runtime directory */ }
-  }
-  // Only look for Hyprland when no other desktop is announced (leftover sockets can linger).
-  if (!desktops.length || desktops.includes("hyprland")) {
-    const dir = deps.hyprDir ?? `${env.XDG_RUNTIME_DIR}/hypr`;
-    const current = env.HYPRLAND_INSTANCE_SIGNATURE;
-    if (!current || !existsSync(`${dir}/${current}/.socket.sock`)) {
-      try {
-        // Names are <commit>_<start time>_<random>; prefer the newest live instance.
-        const newest = readdirSync(dir)
-          .filter((name) => existsSync(`${dir}/${name}/.socket.sock`))
-          .sort((a, b) => Number(b.split("_")[1] ?? 0) - Number(a.split("_")[1] ?? 0))[0];
-        if (newest) env.HYPRLAND_INSTANCE_SIGNATURE = newest;
-      } catch { /* no Hyprland session */ }
-    }
-  }
-  return env;
-}
-
-function desktopNames(env: Record<string, string>): string[] {
-  return (env.XDG_CURRENT_DESKTOP ?? "").toLowerCase().split(":").filter(Boolean);
-}
-
-export function detectSession(env: Record<string, string>) {
-  const names = desktopNames(env);
-  const type = env.XDG_SESSION_TYPE === "wayland" || env.XDG_SESSION_TYPE === "x11"
-    ? env.XDG_SESSION_TYPE
-    : env.WAYLAND_DISPLAY ? "wayland" : env.DISPLAY ? "x11" : "unknown";
-  const hyprland = type !== "x11" && Boolean(env.HYPRLAND_INSTANCE_SIGNATURE) &&
-    (!names.length || names.includes("hyprland"));
-  // GNOME and KDE do not offer the Wayland virtual-keyboard protocol wtype needs.
-  const virtualKeyboard = !names.includes("gnome") && !names.includes("kde");
-  return { type, hyprland, virtualKeyboard, desktop: names.join(":") || (hyprland ? "hyprland" : "unknown") };
-}
-
 export function pickBackend(deps: KeyboardDeps, env: Record<string, string>): KeyboardBackend {
   const session = detectSession(env);
+  if (ydotoolReady(deps, env)) return "ydotool";
   if (session.type !== "x11" && session.virtualKeyboard && env.WAYLAND_DISPLAY && deps.which("wtype")) return "wtype";
-  if (deps.which("ydotool")) return "ydotool";
   if (session.type === "x11" && env.DISPLAY && deps.which("xdotool")) return "xdotool";
-  if (session.hyprland && deps.which("hyprctl")) return "hyprctl";
   throw new Error(
-    `No desktop keyboard backend is available for this session (desktop: ${session.desktop}, type: ${session.type}). ` +
-    "Install wtype (Hyprland/wlroots Wayland), ydotool (any session), or xdotool (X11), " +
-    "or run Toolsmith inside a Hyprland session so hyprctl can be used.",
+    `No desktop keyboard backend is available for this session (desktop: ${session.desktop}, type: ${session.type}). ${YDOTOOL_SETUP}`,
   );
-}
-
-/** hyprctl argv for Lua-config Hyprland; all values are from fixed key tables. */
-function hyprctlSendShortcut(modifiers: string[], key: string): string[] {
-  return ["hyprctl", "dispatch",
-    `hl.dsp.send_shortcut({ mods = ${JSON.stringify(modifiers.join(" "))}, key = ${JSON.stringify(key)}, window = "activewindow" })`];
-}
-
-const HYPR_MODMASK: Record<string, number> = { SHIFT: 1, CTRL: 4, ALT: 8, SUPER: 64 };
-
-function hyprKeyName(key: string): string {
-  if (key === "space") return "Space";
-  return key;
-}
-
-/** Split a Lua call's arguments without splitting nested calls or quoted strings. */
-function splitLuaArguments(source: string): string[] {
-  const parts: string[] = [];
-  let start = 0, depth = 0, quote = "", escaped = false;
-  for (let i = 0; i < source.length; i++) {
-    const char = source[i]!;
-    if (quote) {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === quote) quote = "";
-      continue;
-    }
-    if (char === "\"" || char === "'") quote = char;
-    else if (char === "(" || char === "{" || char === "[") depth++;
-    else if (char === ")" || char === "}" || char === "]") depth--;
-    else if (char === "," && depth === 0) { parts.push(source.slice(start, i).trim()); start = i + 1; }
-  }
-  parts.push(source.slice(start).trim());
-  return parts;
-}
-
-function matchingParen(source: string, open: number): number {
-  let depth = 0, quote = "", escaped = false;
-  for (let i = open; i < source.length; i++) {
-    const char = source[i]!;
-    if (quote) {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === quote) quote = "";
-      continue;
-    }
-    if (char === "\"" || char === "'") quote = char;
-    else if (char === "(") depth++;
-    else if (char === ")" && --depth === 0) return i;
-  }
-  return -1;
-}
-
-function luaStringVariables(source: string): Record<string, string> {
-  const values: Record<string, string> = {};
-  const assignment = /(?:^|\n)\s*(?:local\s+)?([A-Za-z_]\w*)\s*=\s*(["'])(.*?)\2\s*(?:--.*)?$/gm;
-  for (const match of source.matchAll(assignment)) values[match[1]!] = match[3]!;
-  return values;
-}
-
-function resolveLuaString(expression: string, variables: Record<string, string>): string | null {
-  const tokens = expression.split(/\s*\.\.\s*/);
-  let result = "";
-  for (const token of tokens) {
-    const value = token.match(/^(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')$/);
-    if (value) result += (value[1] ?? value[2] ?? "").replace(/\\([\\"'])/g, "$1");
-    else if (Object.hasOwn(variables, token)) result += variables[token]!;
-    else return null;
-  }
-  return result;
-}
-
-/**
- * Resolve only a literal `hl.dsp.*` expression from the configured bind.
- * Passing that dispatcher to `hyprctl dispatch` invokes the compositor action,
- * unlike send_shortcut which targets the active application window.
- */
-export function resolveHyprlandBindDispatcher(
-  bindsSource: string,
-  variablesSource: string,
-  modifiers: string[],
-  key: string,
-): string | null {
-  const variables = { ...luaStringVariables(variablesSource), ...luaStringVariables(bindsSource) };
-  const expectedMods = [...new Set(modifiers)].sort().join("+");
-  const expectedKey = hyprKeyName(key).toLowerCase();
-  let cursor = 0;
-  while ((cursor = bindsSource.indexOf("hl.bind(", cursor)) !== -1) {
-    const open = cursor + "hl.bind".length;
-    const close = matchingParen(bindsSource, open);
-    if (close < 0) break;
-    const args = splitLuaArguments(bindsSource.slice(open + 1, close));
-    cursor = close + 1;
-    if (args.length < 2) continue;
-    const bind = resolveLuaString(args[0]!, variables);
-    if (!bind) continue;
-    const pieces = bind.split("+").map((part) => part.trim().toUpperCase()).filter(Boolean);
-    const bindKey = pieces.pop()?.toLowerCase();
-    const bindMods = pieces.map((part) => part === "CONTROL" ? "CTRL" : part).sort().join("+");
-    if (bindKey !== expectedKey || bindMods !== expectedMods) continue;
-    const dispatcher = args[1]!.trim();
-    const execCommand = dispatcher.match(/^hl\.dsp\.exec_cmd\((.*)\)$/s);
-    if (execCommand) {
-      const command = resolveLuaString(execCommand[1]!, variables);
-      return command === null ? null : `hl.dsp.exec_cmd(${JSON.stringify(command)})`;
-    }
-    if (!/^hl\.dsp\.[A-Za-z_][\w.]*\s*\(/.test(dispatcher)) return null;
-    // Do not forward expressions containing unresolved variable references into
-    // hyprctl's separate Lua evaluation scope.
-    const withoutStrings = dispatcher
-      .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "")
-      .replace(/\b[A-Za-z_][A-Za-z0-9_]*\s*(?==)/g, "");
-    const identifiers = withoutStrings.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
-    const allowed = new Set(["hl", "dsp", ...dispatcher.match(/hl\.dsp\.([A-Za-z_][\w.]*)/)?.[1]?.split(".") ?? []]);
-    if (identifiers.some((name) => !allowed.has(name) && !["true", "false"].includes(name))) return null;
-    return dispatcher;
-  }
-  return null;
-}
-
-async function hyprlandShortcutArgs(
-  deps: KeyboardDeps,
-  env: Record<string, string>,
-  modifiers: string[],
-  key: string,
-): Promise<string[]> {
-  const bindsOutput = await deps.run(["hyprctl", "binds", "-j"], env);
-  if (typeof bindsOutput === "string") {
-    let activeBind = false;
-    try {
-      const mask = modifiers.reduce((value, modifier) => value | (HYPR_MODMASK[modifier] ?? 0), 0);
-      const binds = JSON.parse(bindsOutput) as Array<{ modmask?: number; key?: string }>;
-      activeBind = binds.some((bind) => bind.modmask === mask && (bind.key ?? "").toLowerCase() === hyprKeyName(key).toLowerCase());
-    } catch { /* malformed binds output: fall back to application-level input */ }
-    if (activeBind) {
-      const configDir = deps.hyprConfigDir ?? `${env.HOME ?? ""}/.config/hypr/config`;
-      try {
-        const bindsSource = readFileSync(`${configDir}/binds.lua`, "utf8");
-        let variablesSource = "";
-        try { variablesSource = readFileSync(`${configDir}/variables.lua`, "utf8"); } catch { /* optional */ }
-        const dispatcher = resolveHyprlandBindDispatcher(bindsSource, variablesSource, modifiers, key);
-        if (dispatcher) return ["hyprctl", "dispatch", dispatcher];
-      } catch { /* config not readable; report below rather than silently swallowing a compositor bind */ }
-      throw new Error(`Hyprland has a compositor bind for ${[...modifiers, key].join("+")}, but its Lua dispatcher could not be resolved safely. Install wtype or ydotool for real desktop key input.`);
-    }
-  }
-  return hyprctlSendShortcut(modifiers, key);
 }
 
 export async function typeText(text: string, deps: KeyboardDeps = defaultDeps()) {
@@ -315,23 +94,18 @@ export async function typeText(text: string, deps: KeyboardDeps = defaultDeps())
   if (text.length > 4000) throw new Error("Text to type is too long (max 4000 characters).");
   const env = sessionEnv(deps);
   const backend = pickBackend(deps, env);
-  if (backend === "wtype") await deps.run(["wtype", "--", text], env);
-  else if (backend === "ydotool") await deps.run(["ydotool", "type", "--", text], env);
-  else if (backend === "xdotool") await deps.run(["xdotool", "type", "--clearmodifiers", "--", text], env);
-  else {
-    // Validate everything first so an unsupported character never leaves partial input.
-    const keys = [...text].map((char) => {
-      const mapped = charKey(char);
-      if (!mapped) {
-        throw new Error(
-          `Character ${JSON.stringify(char)} cannot be typed through hyprctl send_shortcut (ASCII only). ` +
-          "Install wtype for Unicode typing.",
-        );
-      }
-      return mapped;
-    });
-    for (const { key, shift } of keys) await deps.run(hyprctlSendShortcut(shift ? ["SHIFT"] : [], key), env);
+  // ydotool silently mangles non-ASCII. Do not silently switch to a second
+  // backend while the configured primary backend is available.
+  if (backend === "ydotool" && /[^\t\n\x20-\x7e]/.test(text)) {
+    throw new Error("ydotool can only type ASCII text. Unicode typing requires ydotool to be unavailable and a compatible fallback installed.");
   }
+  if (backend === "wtype") await deps.run(["wtype", "--", text], env);
+  else if (backend === "ydotool") {
+    // --escape=0: keep backslashes literal. Short delays so long text does not time out.
+    await deps.run(["ydotool", "type", "--escape=0", "--key-delay=5", "--key-hold=5", "--", text], env);
+  }
+  else if (backend === "xdotool") await deps.run(["xdotool", "type", "--clearmodifiers", "--", text], env);
+
   return { typed: true, backend, characters: text.length };
 }
 
@@ -339,6 +113,7 @@ export async function pressShortcut(shortcut: string, deps: KeyboardDeps = defau
   const { modifiers, key } = parseShortcut(shortcut);
   const env = sessionEnv(deps);
   const backend = pickBackend(deps, env);
+
   if (backend === "wtype") {
     const argv = ["wtype"];
     const names = modifiers.map((m) => (m === "SUPER" ? "logo" : m.toLowerCase()));
@@ -351,8 +126,6 @@ export async function pressShortcut(shortcut: string, deps: KeyboardDeps = defau
     await deps.run(["xdotool", "key", "--clearmodifiers", combo], env);
   } else if (backend === "ydotool") {
     await deps.run(buildYdotoolKeyArgs(modifiers, key), env);
-  } else if (backend === "hyprctl") {
-    await deps.run(await hyprlandShortcutArgs(deps, env, modifiers, key), env);
   }
   return { pressed: true, backend, shortcut, modifiers, key };
 }
@@ -388,21 +161,4 @@ export function buildYdotoolKeyArgs(modifiers: string[], key: string): string[] 
     ...modifierCodes.slice().reverse().map((code) => `${code}:0`),
   ];
   return ["ydotool", "key", ...events];
-}
-
-function defaultDeps(): KeyboardDeps {
-  return {
-    which: (name) => Bun.which(name),
-    env: process.env,
-    run: async (argv, env) => {
-      const proc = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", env });
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
-      ]);
-      if (code !== 0) throw new Error(stderr.trim() || stdout.trim() || `${argv[0]} failed with exit code ${code}`);
-      // hyprctl prints "ok" on success and an error string otherwise, exit 0 either way.
-      if (argv[0] === "hyprctl" && argv[1] === "dispatch" && stdout.trim() && stdout.trim() !== "ok") throw new Error(stdout.trim());
-      return stdout;
-    },
-  };
 }

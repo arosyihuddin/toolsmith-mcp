@@ -33,6 +33,7 @@ AI assistants such as Claude, Codex or Cursor can talk to "tools" through a stan
 - read and edit files in your workspace, search them, and run commands in a terminal;
 - control your real browser (open tabs, click, type, take screenshots) through the [Toolsmith Extension](https://github.com/arosyihuddin/toolsmith-extension);
 - see the desktop, list windows and take screenshots;
+- type, press shortcuts and control the mouse ([setup](docs/desktop-input.md));
 - keep **shared project notes** (summary, handoff, todos, decisions) so that the next agent, or the next chat, picks up where the last one stopped;
 - use **skills** you install once, for every agent;
 - sign in to websites from an encrypted account vault **without ever seeing the password**.

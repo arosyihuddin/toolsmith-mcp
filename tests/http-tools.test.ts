@@ -21,6 +21,9 @@ const computerTools = [
   "keyboard_type",
   "keyboard_shortcut",
   "shortcut",
+  "mouse_move",
+  "mouse_click",
+  "mouse_scroll",
 ] as const;
 
 const systemTools = ["system_info", "hardware_info", "capabilities"] as const;
@@ -333,6 +336,19 @@ describe("default tool permissions", () => {
   type Tool = { name: string; permission: string; permissionOverride: string | null; defaultPermission: string | null; sectionPermission: string; exposed: boolean };
   const catalog = async () => ((await (await api("/api/tools")).json()) as { tools: Tool[] }).tools;
 
+  test("desktop input and Brave tools default to always_allow; shortcut database keeps section policy", async () => {
+    const tools = await catalog();
+    for (const name of ["keyboard_type", "keyboard_shortcut", "mouse_move", "mouse_click", "mouse_scroll", "brave_container_list", "brave_container_new_tab"]) {
+      const tool = tools.find((item) => item.name === name)!;
+      expect(tool.defaultPermission).toBe("always_allow");
+      expect(tool.permission).toBe("always_allow");
+      expect(tool.permissionOverride).toBeNull();
+    }
+    const shortcut = tools.find((item) => item.name === "shortcut")!;
+    expect(shortcut.defaultPermission).toBeNull();
+    expect(shortcut.permission).toBe(shortcut.sectionPermission);
+  });
+
   test("todo, wait and context_notes default to always_allow; others keep the section policy", async () => {
     const tools = await catalog();
     for (const name of ["todo", "wait", "context_notes"]) {
@@ -361,6 +377,21 @@ describe("default tool permissions", () => {
     const todo = (await catalog()).find((item) => item.name === "todo")!;
     expect(todo.permission).toBe("always_allow");
     expect(todo.permissionOverride).toBeNull();
+  });
+
+  test("explicit desktop-input permission overrides still take precedence", async () => {
+    try {
+      expect((await api("/api/tools/mouse_click", { method: "PATCH", body: JSON.stringify({ permission: "require_approval" }) })).ok).toBe(true);
+      const tool = (await catalog()).find((item) => item.name === "mouse_click")!;
+      expect(tool.defaultPermission).toBe("always_allow");
+      expect(tool.permission).toBe("require_approval");
+      expect(tool.permissionOverride).toBe("require_approval");
+    } finally {
+      await api("/api/tools/mouse_click", { method: "PATCH", body: JSON.stringify({ permission: null }) });
+    }
+    const restored = (await catalog()).find((item) => item.name === "mouse_click")!;
+    expect(restored.permission).toBe("always_allow");
+    expect(restored.permissionOverride).toBeNull();
   });
 
   test("bulk PATCH changes a whole category and null restores defaults", async () => {

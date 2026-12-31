@@ -1,7 +1,7 @@
 import { registerExposedTool } from "./register";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { takeScreenshot, listWindows, activeWindow, listApps, keyboardType, keyboardShortcut } from "../../computer";
+import { takeScreenshot, listWindows, activeWindow, listApps, keyboardType, keyboardShortcut, mouseMove, mouseClick, mouseScroll } from "../../computer";
 import { errorMessage, errorResult, result } from "./shared";
 import { createShortcut, deleteShortcut, findShortcut, listShortcuts } from "../../computer/shortcuts";
 import { isToolExposed } from "../../../control-plane/tools/exposure";
@@ -16,7 +16,7 @@ function keyboardShortcutBlocked(shortcut: string): boolean {
     evaluateCustomPermissionRule(customRule, { name: "keyboard_shortcut", risk: "medium", args: { shortcut } }) === "block");
 }
 
-const keyboardInput = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;
+const desktopInput = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;
 const screenshotOutput = { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
 
 export function registerComputerTools(server: McpServer) {
@@ -61,20 +61,57 @@ export function registerComputerTools(server: McpServer) {
   });
 
   registerExposedTool(server, "keyboard_type", {
-    description: "Type text into the focused desktop window (GUI automation, not the browser). Selects Linux backends in order: wtype, ydotool, xdotool, then hyprctl (ASCII only). Check window_active first; text goes to whatever window has focus.",
+    description: "Type text into the focused desktop window (GUI automation, not the browser). Uses ydotool on Linux (ASCII only), with wtype or xdotool as fallbacks. Check window_active first; text goes to whatever window has focus.",
     inputSchema: { text: z.string().min(1).max(4000).describe("Text to type into the focused desktop window.") },
-    annotations: keyboardInput,
+    annotations: desktopInput,
   }, async ({ text }) => {
     try { return result(await keyboardType(text)); }
     catch (error) { return errorResult(errorMessage(error)); }
   });
 
   registerExposedTool(server, "keyboard_shortcut", {
-    description: "Press a desktop keyboard shortcut (GUI automation, not browser automation), e.g. ctrl+shift+t, alt+tab, super+l, enter, f5. On Hyprland, matching compositor binds run their configured desktop action; other shortcuts are sent to the focused app. Modifiers: ctrl, alt, shift, super.",
+    description: "Press a desktop keyboard shortcut (GUI automation, not browser automation), e.g. ctrl+shift+t, alt+tab, super+l, enter, f5. Shortcuts are sent as real key events, so compositor binds and application shortcuts are handled naturally by the desktop. Modifiers: ctrl, alt, shift, super.",
     inputSchema: { shortcut: z.string().min(1).max(64).describe("Shortcut like ctrl+shift+t.") },
-    annotations: keyboardInput,
+    annotations: desktopInput,
   }, async ({ shortcut }) => {
     try { return result(await keyboardShortcut(shortcut)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "mouse_move", {
+    description: "Move the desktop mouse pointer (GUI automation, not the browser). x and y are screen coordinates from the top-left, or offsets when relative is true. Positions can be off if pointer acceleration is on, so confirm with screenshot.",
+    inputSchema: {
+      x: z.number().int().min(-32768).max(32767).describe("Horizontal position, or offset when relative."),
+      y: z.number().int().min(-32768).max(32767).describe("Vertical position, or offset when relative."),
+      relative: z.boolean().optional().default(false).describe("Move from the current position instead."),
+    },
+    annotations: desktopInput,
+  }, async ({ x, y, relative }) => {
+    try { return result(await mouseMove(x, y, relative)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "mouse_click", {
+    description: "Click a mouse button at the current desktop pointer position (GUI automation, not the browser). Move there first with mouse_move.",
+    inputSchema: {
+      button: z.enum(["left", "right", "middle"]).optional().default("left"),
+      clicks: z.number().int().min(1).max(3).optional().default(1).describe("2 for a double click."),
+    },
+    annotations: desktopInput,
+  }, async ({ button, clicks }) => {
+    try { return result(await mouseClick(button, clicks)); }
+    catch (error) { return errorResult(errorMessage(error)); }
+  });
+
+  registerExposedTool(server, "mouse_scroll", {
+    description: "Scroll the mouse wheel at the current desktop pointer position (GUI automation, not the browser).",
+    inputSchema: {
+      direction: z.enum(["up", "down", "left", "right"]),
+      amount: z.number().int().min(1).max(50).optional().default(3).describe("Number of wheel steps."),
+    },
+    annotations: desktopInput,
+  }, async ({ direction, amount }) => {
+    try { return result(await mouseScroll(direction, amount)); }
     catch (error) { return errorResult(errorMessage(error)); }
   });
 
@@ -85,7 +122,7 @@ export function registerComputerTools(server: McpServer) {
       name: z.string().min(1).max(64).optional().describe("Shortcut name, not case-sensitive. For add, run and remove."),
       keys: z.string().min(1).max(64).optional().describe("For add: key combination like super+enter. Modifiers: ctrl, alt, shift, super."),
     },
-    annotations: keyboardInput,
+    annotations: desktopInput,
   }, async ({ action, name, keys }) => {
     try {
       if (action === "list") return result({ shortcuts: listShortcuts().map((item) => ({ name: item.name, keys: item.keys })) });

@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { parse, stringify } from "yaml";
+import { applyDesktopInput, removeDesktopInput } from "./lib/desktop-input-setup";
 
 const HOME = homedir();
 const ROOT = join(HOME, ".toolsmith");
@@ -153,6 +154,9 @@ async function installSource(sourceDir: string) {
     await cp(from, join(APP, name), { recursive: true });
   }
   await writeConfig();
+  // Bundled ydotool; only release archives carry it.
+  await rm(join(APP, "vendor"), { recursive: true, force: true });
+  if (existsSync(join(sourceDir, "vendor"))) await cp(join(sourceDir, "vendor"), join(APP, "vendor"), { recursive: true });
   const prebuiltDist = join(sourceDir, "dist");
   const hasPrebuiltDist =
     existsSync(join(prebuiltDist, "index.js")) &&
@@ -391,6 +395,17 @@ async function readInstallMetadata() {
   }
 }
 
+async function desktopInput(mode: "install" | "update" | "setup") {
+  try {
+    await applyDesktopInput(mode, {
+      appDir: APP, binDir: BIN, unitDir: UNIT_DIR, log: print,
+      choiceFile: join(CONFIG, "desktop-input.json"),
+    });
+  } catch (error) {
+    print("Desktop input setup skipped: " + (error instanceof Error ? error.message : String(error)));
+  }
+}
+
 async function bootstrap(sourceDir?: string) {
   ensureLinux();
   for (const dir of [ROOT, BIN, DATA, WORKSPACE, LOGS, CONFIG])
@@ -424,6 +439,7 @@ async function bootstrap(sourceDir?: string) {
     await rm(temp, { recursive: true, force: true });
   }
   await writeInstallMetadata(metadata);
+  await desktopInput("install");
   await writeUnit();
   systemctl("start", SERVICE);
   const installedConfig = parse(await readFile(CONFIG_FILE, "utf8")) as { server?: { host?: string; port?: number } };
@@ -474,6 +490,7 @@ async function update(channel: "stable" | "nightly") {
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+  await desktopInput("update");
   systemctl("restart", SERVICE);
   print(`Updated to ${channel === "stable" ? "stable release " + sourceMetadata.ref : "nightly " + sourceMetadata.commit.slice(0, 7)} and restarted.`);
   print("Existing configuration and data were preserved.");
@@ -565,6 +582,7 @@ async function uninstall(purge: boolean) {
     /* service may be absent */
   }
   await rm(UNIT_FILE, { force: true });
+  await removeDesktopInput({ binDir: BIN, unitDir: UNIT_DIR, log: print });
   try {
     systemctl("daemon-reload");
   } catch {}
@@ -583,7 +601,7 @@ async function uninstall(purge: boolean) {
 }
 function help() {
   console.log(
-    "Toolsmith CLI\n\nUsage:\n  toolsmith install [source-directory]\n  toolsmith update [--nightly]\n  toolsmith start\n  toolsmith stop\n  toolsmith restart\n  toolsmith status\n  toolsmith logs\n  toolsmith setup-token\n  toolsmith reset-password\n  toolsmith uninstall [--purge]\n  toolsmith version\n  toolsmith help\n\nThe setup-token command generates a one-time token when initial setup needs to be completed.\nAdmin password reset runs locally in an interactive terminal and revokes existing admin sessions.\nInstall uses ~/.toolsmith and a systemd user service; no sudo required.",
+    "Toolsmith CLI\n\nUsage:\n  toolsmith install [source-directory]\n  toolsmith update [--nightly]\n  toolsmith start\n  toolsmith stop\n  toolsmith restart\n  toolsmith status\n  toolsmith logs\n  toolsmith setup-input\n  toolsmith setup-token\n  toolsmith reset-password\n  toolsmith uninstall [--purge]\n  toolsmith version\n  toolsmith help\n\nThe setup-token command generates a one-time token when initial setup needs to be completed.\nAdmin password reset runs locally in an interactive terminal and revokes existing admin sessions.\nInstall uses ~/.toolsmith and systemd user services; desktop input is optional and is the only step that asks for sudo.",
   );
 }
 try {
@@ -615,6 +633,10 @@ try {
     }
     case "logs":
       run("journalctl", ["--user", "-u", SERVICE, "-f"]);
+      break;
+    case "setup-input":
+      ensureLinux();
+      await desktopInput("setup");
       break;
     case "setup-token":
       await setupTokenCommand();

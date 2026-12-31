@@ -26,6 +26,12 @@ jobs:
       - name: Build Toolsmith
         run: bun run build
 
+      - name: Build bundled ydotool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          scripts/build-ydotool.sh vendor/ydotool x86_64 aarch64
+
       - name: Package release archive
         env:
           TAG: ${{ github.ref_name }}
@@ -41,7 +47,7 @@ jobs:
           printf '{"commit":"%s","version":"%s","ref":"%s"}\n' "$SHA" "$VERSION" "$TAG" > release.json
 
           ASSET="toolsmith-${VERSION}.tar.gz"
-          tar -czf "$ASSET" dist src package.json bun.lock tsconfig.json vite.config.ts release.json
+          tar -czf "$ASSET" dist src package.json bun.lock tsconfig.json vite.config.ts release.json vendor
           sha256sum "$ASSET" > SHA256SUMS
 
           echo "ASSET=$ASSET" >> "$GITHUB_ENV"

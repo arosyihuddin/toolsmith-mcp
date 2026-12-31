@@ -12,6 +12,12 @@ and keep their own licenses:
 - cloudflared (https://github.com/cloudflare/cloudflared), Apache-2.0.
   Toolsmith starts it for Cloudflare Quick Tunnels.
 
+Bundled in release archives as a separate program, under its own license:
+
+- ydotool v1.0.4 (https://github.com/ReimuNotMoe/ydotool), AGPL-3.0. Built
+  unmodified; its license, source and build script are in vendor/ydotool.
+  Toolsmith only runs it as a command.
+
 Copied into this project, under their own licenses (see THIRD_PARTY_LICENSES):
 
 - Lucide icons (https://lucide.dev), ISC, copyright Lucide Icons and

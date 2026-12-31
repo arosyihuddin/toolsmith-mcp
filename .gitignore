@@ -11,3 +11,4 @@ config.yml
 config.yaml
 .test-data/
 dist-release/
+vendor/

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -569,6 +570,12 @@ func TestTermuxServiceDaemonRunningUsesPIDFile(t *testing.T) {
 	}
 	if err := os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		if termuxServiceDaemonRunning(prefix) {
+			t.Fatal("Windows process-alive stub must not report Unix daemon detection")
+		}
+		return
 	}
 	if !termuxServiceDaemonRunning(prefix) {
 		t.Fatal("current process PID should be detected as active daemon")

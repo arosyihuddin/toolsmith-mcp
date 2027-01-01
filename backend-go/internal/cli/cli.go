@@ -18,7 +18,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -862,8 +861,7 @@ func termuxServiceDaemonRunning(prefix string) bool {
 	if err != nil || pid <= 1 {
 		return false
 	}
-	err = syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return processAlive(pid)
 }
 
 func waitForTermuxSupervisor(readyPath string, timeout time.Duration) error {

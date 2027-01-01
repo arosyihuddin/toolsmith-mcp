@@ -3,11 +3,15 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/brain"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 )
 
 func TestProjectToolsCRUDAndSearchOnTemporaryDatabase(t *testing.T) {
@@ -93,5 +97,128 @@ func TestProjectSummaryAndHandoffRedactSecrets(t *testing.T) {
 		if strings.Contains(text, secret) {
 			t.Fatalf("secret %q was not redacted: %s", secret, text)
 		}
+	}
+}
+
+func TestProjectTodoToolJournalsAndExchangesBothDirections(t *testing.T) {
+	ctx := context.Background()
+	open := func() *database.Store {
+		t.Helper()
+		store, err := database.OpenPath(ctx, filepath.Join(t.TempDir(), "brain-project.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		return store
+	}
+	hubStore, replicaStore := open(), open()
+	hubRoot, replicaRoot := t.TempDir(), t.TempDir()
+	hubProject, _, err := ensureProject(ctx, hubStore.DB(), hubRoot, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replicaProject, _, err := ensureProject(ctx, replicaStore.DB(), replicaRoot, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubManager := brain.New(hubStore.DB(), events.New())
+	replicaManager := brain.New(replicaStore.DB(), events.New())
+
+	callProject := func(manager *brain.Manager, project, action, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/projects/"+project+"/brain/"+action, strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		manager.ServeProject(rec, req, project, action)
+		return rec
+	}
+	created := callProject(hubManager, hubProject, "hub", `{"confirm":true,"categories":["summary","handoff","todo"]}`)
+	if created.Code != http.StatusOK {
+		t.Fatalf("create hub=%d %s", created.Code, created.Body.String())
+	}
+	var hubState map[string]any
+	if err = json.Unmarshal(created.Body.Bytes(), &hubState); err != nil {
+		t.Fatal(err)
+	}
+	brainID := hubState["brain"].(string)
+	invite := callProject(hubManager, hubProject, "invite", `{}`)
+	if invite.Code != http.StatusOK {
+		t.Fatalf("invite=%d %s", invite.Code, invite.Body.String())
+	}
+	var inviteState map[string]any
+	if err = json.Unmarshal(invite.Body.Bytes(), &inviteState); err != nil {
+		t.Fatal(err)
+	}
+	invitation := inviteState["invitation"].(string)
+	hubServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hubManager.ServeHub(w, r, strings.TrimPrefix(r.URL.Path, "/brain/v1/"))
+	}))
+	defer hubServer.Close()
+	joinBody, _ := json.Marshal(map[string]any{"confirm": true, "endpoint": hubServer.URL, "brain": brainID, "invitation": invitation, "categories": []string{"summary", "handoff", "todo"}, "pullOnly": false})
+	joined := callProject(replicaManager, replicaProject, "join", string(joinBody))
+	if joined.Code != http.StatusOK {
+		t.Fatalf("join=%d %s", joined.Code, joined.Body.String())
+	}
+
+	hubRegistry, err := RegisterCoreTools(ToolConfig{Workspace: hubRoot, DB: hubStore.DB(), Brain: hubManager})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replicaRegistry, err := RegisterCoreTools(ToolConfig{Workspace: replicaRoot, DB: replicaStore.DB(), Brain: replicaManager})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = replicaRegistry.Call(ctx, "project_todo", map[string]any{"action": "add", "title": "Todo authored on replica"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = replicaRegistry.Call(ctx, "project_summary", map[string]any{"text": "Replica-authored project summary"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = replicaRegistry.Call(ctx, "project_handoff", map[string]any{"summary": "Replica-authored handoff", "done": []any{"integration"}, "next": []any{"Todo from handoff"}, "files": []any{}, "addTodos": true}); err != nil {
+		t.Fatal(err)
+	}
+	link, err := replicaManager.Link(replicaProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err = replicaStore.DB().QueryRow("SELECT count(*) FROM brain_events WHERE project=? AND brain=? AND pending=1", replicaProject, brainID).Scan(&pending); err != nil || pending != 4 {
+		t.Fatalf("replica todo journal pending=%d err=%v", pending, err)
+	}
+	if _, err = replicaManager.Sync(ctx, link); err != nil {
+		t.Fatalf("replica -> hub exchange: %v", err)
+	}
+	var hubTodo string
+	if err = hubStore.DB().QueryRow("SELECT title FROM project_todos WHERE project_id=? AND title='Todo authored on replica'", hubProject).Scan(&hubTodo); err != nil || hubTodo != "Todo authored on replica" {
+		t.Fatalf("replica todo not applied on hub: %q err=%v", hubTodo, err)
+	}
+	var hubSummary string
+	if err = hubStore.DB().QueryRow("SELECT summary FROM projects WHERE id=?", hubProject).Scan(&hubSummary); err != nil || hubSummary != "Replica-authored project summary" {
+		t.Fatalf("replica summary not applied on hub: %q err=%v", hubSummary, err)
+	}
+	var handoffs, handoffTodos int
+	if err = hubStore.DB().QueryRow("SELECT count(*) FROM project_notes WHERE project_id=? AND summary='Replica-authored handoff'", hubProject).Scan(&handoffs); err != nil || handoffs != 1 {
+		t.Fatalf("replica handoff not applied on hub: count=%d err=%v", handoffs, err)
+	}
+	if err = hubStore.DB().QueryRow("SELECT count(*) FROM project_todos WHERE project_id=? AND title='Todo from handoff'", hubProject).Scan(&handoffTodos); err != nil || handoffTodos != 1 {
+		t.Fatalf("handoff todo not applied on hub: count=%d err=%v", handoffTodos, err)
+	}
+	if err = replicaStore.DB().QueryRow("SELECT count(*) FROM brain_events WHERE project=? AND brain=? AND pending=1", replicaProject, brainID).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("replica pending after exchange=%d err=%v", pending, err)
+	}
+
+	if _, err = hubRegistry.Call(ctx, "project_todo", map[string]any{"action": "add", "title": "Todo authored on hub"}); err != nil {
+		t.Fatal(err)
+	}
+	link, err = replicaManager.Link(replicaProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = replicaManager.Sync(ctx, link); err != nil {
+		t.Fatalf("hub -> replica exchange: %v", err)
+	}
+	var replicaCount int
+	if err = replicaStore.DB().QueryRow("SELECT count(*) FROM project_todos WHERE project_id=? AND title IN ('Todo authored on replica','Todo authored on hub','Todo from handoff')", replicaProject).Scan(&replicaCount); err != nil || replicaCount != 3 {
+		t.Fatalf("replica did not apply all todos: count=%d err=%v", replicaCount, err)
 	}
 }

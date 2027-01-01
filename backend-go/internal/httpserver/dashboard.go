@@ -2,9 +2,12 @@ package httpserver
 
 import (
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -151,6 +154,145 @@ func dashboardSystemTelemetry() map[string]any {
 	}
 	desktop := map[string]any{"environment": os.Getenv("XDG_CURRENT_DESKTOP"), "display_server": os.Getenv("XDG_SESSION_TYPE")}
 	return map[string]any{"os": osInfo, "desktop": desktop, "cpu": cpu, "memory": map[string]any{"used_bytes": used, "total_bytes": total, "usage_percent": usage}, "runtime": map[string]any{"go": runtime.Version()}, "uptime_seconds": uptime}
+}
+
+func writeDashboardError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+func nullableString(value sql.NullString) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.String
+}
+
+func parseProjectList(value string) []string {
+	var items []string
+	if json.Unmarshal([]byte(value), &items) != nil || items == nil {
+		return []string{}
+	}
+	return items
+}
+
+// serveProjectDetail mirrors the ProjectDetail response consumed by Console.
+// Keep this endpoint read-only: merely opening a project must not mutate its
+// notes, todos, activity or repository files.
+func serveProjectDetail(w http.ResponseWriter, r *http.Request, db *sql.DB, projectID string) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeDashboardError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var id, name, root, summary, created, updated string
+	var summaryBy, summaryAt, lastAgent, lastActive sql.NullString
+	err := db.QueryRowContext(r.Context(), `SELECT id,name,root,summary,summary_updated_by,summary_updated_at,last_agent,last_active_at,created_at,updated_at FROM projects WHERE id=?`, projectID).
+		Scan(&id, &name, &root, &summary, &summaryBy, &summaryAt, &lastAgent, &lastActive, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeDashboardError(w, http.StatusNotFound, "Proyek tidak ditemukan.")
+		return
+	}
+	if err != nil {
+		writeDashboardError(w, http.StatusServiceUnavailable, "project detail unavailable")
+		return
+	}
+	var openTodos, noteCount int
+	if err = db.QueryRowContext(r.Context(), `SELECT count(*) FROM project_todos WHERE project_id=? AND status<>'completed'`, id).Scan(&openTodos); err != nil {
+		writeDashboardError(w, http.StatusServiceUnavailable, "project detail unavailable")
+		return
+	}
+	if err = db.QueryRowContext(r.Context(), `SELECT count(*) FROM project_notes WHERE project_id=?`, id).Scan(&noteCount); err != nil {
+		writeDashboardError(w, http.StatusServiceUnavailable, "project detail unavailable")
+		return
+	}
+	project := map[string]any{"id": id, "name": name, "root": root, "summary": summary, "summaryUpdatedBy": nullableString(summaryBy), "summaryUpdatedAt": nullableString(summaryAt), "lastAgent": nullableString(lastAgent), "lastActiveAt": nullableString(lastActive), "createdAt": created, "updatedAt": updated, "openTodos": openTodos, "notes": noteCount}
+	notes := []map[string]any{}
+	rows, err := db.QueryContext(r.Context(), `SELECT id,kind,agent,summary,done,next,files,pinned,created_at,updated_at FROM project_notes WHERE project_id=? ORDER BY pinned DESC,created_at DESC LIMIT 100`, id)
+	if err != nil {
+		writeDashboardError(w, http.StatusServiceUnavailable, "project notes unavailable")
+		return
+	}
+	for rows.Next() {
+		var nid, kind, agent, summary, done, next, files, createdAt, updatedAt string
+		var pinned int
+		if err = rows.Scan(&nid, &kind, &agent, &summary, &done, &next, &files, &pinned, &createdAt, &updatedAt); err != nil {
+			rows.Close()
+			writeDashboardError(w, http.StatusServiceUnavailable, "project notes unavailable")
+			return
+		}
+		if kind != "auto" {
+			kind = "handoff"
+		}
+		notes = append(notes, map[string]any{"id": nid, "kind": kind, "agent": agent, "summary": summary, "done": parseProjectList(done), "next": parseProjectList(next), "files": parseProjectList(files), "pinned": pinned != 0, "createdAt": createdAt, "updatedAt": updatedAt})
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		writeDashboardError(w, http.StatusServiceUnavailable, "project notes unavailable")
+		return
+	}
+	rows.Close()
+	todos := []map[string]any{}
+	rows, err = db.QueryContext(r.Context(), `SELECT id,project_id,title,status,position,updated_by,created_at,updated_at FROM project_todos WHERE project_id=? ORDER BY position ASC,created_at ASC`, id)
+	if err != nil {
+		writeDashboardError(w, http.StatusServiceUnavailable, "project todos unavailable")
+		return
+	}
+	for rows.Next() {
+		var tid, pid, title, status, createdAt, updatedAt string
+		var position int
+		var updatedBy sql.NullString
+		if err = rows.Scan(&tid, &pid, &title, &status, &position, &updatedBy, &createdAt, &updatedAt); err != nil {
+			rows.Close()
+			writeDashboardError(w, http.StatusServiceUnavailable, "project todos unavailable")
+			return
+		}
+		todos = append(todos, map[string]any{"id": tid, "projectId": pid, "title": title, "status": status, "position": position, "updatedBy": nullableString(updatedBy), "createdAt": createdAt, "updatedAt": updatedAt})
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		writeDashboardError(w, http.StatusServiceUnavailable, "project todos unavailable")
+		return
+	}
+	rows.Close()
+	activity := []map[string]any{}
+	rows, err = db.QueryContext(r.Context(), `SELECT id,project_id,session_id,agent,action,detail,path,created_at FROM project_activity WHERE project_id=? ORDER BY created_at DESC LIMIT 100`, id)
+	if err != nil {
+		writeDashboardError(w, http.StatusServiceUnavailable, "project activity unavailable")
+		return
+	}
+	for rows.Next() {
+		var aid, pid, agent, action, detail, createdAt string
+		var sessionID, path sql.NullString
+		if err = rows.Scan(&aid, &pid, &sessionID, &agent, &action, &detail, &path, &createdAt); err != nil {
+			rows.Close()
+			writeDashboardError(w, http.StatusServiceUnavailable, "project activity unavailable")
+			return
+		}
+		activity = append(activity, map[string]any{"id": aid, "projectId": pid, "sessionId": nullableString(sessionID), "agent": agent, "action": action, "detail": detail, "path": nullableString(path), "createdAt": createdAt})
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		writeDashboardError(w, http.StatusServiceUnavailable, "project activity unavailable")
+		return
+	}
+	rows.Close()
+	repoDocs := []map[string]any{}
+	for _, file := range []string{"AGENTS.md", "CLAUDE.md"} {
+		data, readErr := os.ReadFile(filepath.Join(root, file))
+		if readErr != nil {
+			continue
+		}
+		runes := []rune(string(data))
+		truncated := len(runes) > 12000
+		if truncated {
+			runes = runes[:12000]
+		}
+		repoDocs = append(repoDocs, map[string]any{"file": file, "content": string(runes), "truncated": truncated})
+	}
+	writeDashboardJSON(w, map[string]any{"project": project, "repoDocs": repoDocs, "notes": notes, "todos": todos, "activity": activity})
 }
 
 func (h *dashboardEndpoint) projects(w http.ResponseWriter, r *http.Request) {

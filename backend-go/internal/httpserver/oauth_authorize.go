@@ -16,24 +16,19 @@ import (
 )
 
 type oauthAuthorization struct {
-	db       *sql.DB
-	ui       *staticHandler
-	mu       sync.Mutex
-	sessions map[string]oauthAdminSession
-	csrf     map[string]oauthAuthorizeCSRF
+	db   *sql.DB
+	ui   *staticHandler
+	mu   sync.Mutex
+	csrf map[string]oauthAuthorizeCSRF
 }
 
-type oauthAdminSession struct {
-	username string
-	expires  int64
-}
 type oauthAuthorizeCSRF struct {
 	requestHash string
 	expires     int64
 }
 
 func newOAuthAuthorization(db *sql.DB, ui *staticHandler) *oauthAuthorization {
-	return &oauthAuthorization{db: db, ui: ui, sessions: map[string]oauthAdminSession{}, csrf: map[string]oauthAuthorizeCSRF{}}
+	return &oauthAuthorization{db: db, ui: ui, csrf: map[string]oauthAuthorizeCSRF{}}
 }
 
 func (a *oauthAuthorization) serveSession(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +139,7 @@ func (a *oauthAuthorization) authorizeSubmit(w http.ResponseWriter, r *http.Requ
 		oauthJSONError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	username, authenticated := a.session(r)
+	_, authenticated := a.session(r)
 	setCookie := ""
 	if !authenticated {
 		configuredUser, configuredPassword := os.Getenv("TOOLSMITH_OAUTH_USERNAME"), os.Getenv("TOOLSMITH_OAUTH_PASSWORD")
@@ -157,15 +152,16 @@ func (a *oauthAuthorization) authorizeSubmit(w http.ResponseWriter, r *http.Requ
 			http.Redirect(w, r, target.String(), http.StatusSeeOther)
 			return
 		}
-		username = configuredUser
 		sessionToken, err := newOAuthToken()
 		if err != nil {
 			oauthJSONError(w, http.StatusInternalServerError, "server_error")
 			return
 		}
-		a.mu.Lock()
-		a.sessions[hashOAuthToken(sessionToken)] = oauthAdminSession{username: username, expires: time.Now().Unix() + 604800}
-		a.mu.Unlock()
+		expires := time.Now().Unix() + 604800
+		if _, err := a.db.ExecContext(r.Context(), `INSERT INTO toolsmith_admin_sessions(token_hash,expires_at) VALUES(?,?)`, hashOAuthToken(sessionToken), expires); err != nil {
+			oauthJSONError(w, http.StatusInternalServerError, "server_error")
+			return
+		}
 		setCookie = "toolsmith_session=" + sessionToken + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800"
 		if oauthRequestIsSecure(r) {
 			setCookie += "; Secure"
@@ -233,14 +229,14 @@ func (a *oauthAuthorization) session(r *http.Request) (string, bool) {
 	if err != nil || cookie.Value == "" {
 		return "", false
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	record, ok := a.sessions[hashOAuthToken(cookie.Value)]
-	if !ok || record.expires < time.Now().Unix() {
-		delete(a.sessions, hashOAuthToken(cookie.Value))
+	now := time.Now().Unix()
+	_, _ = a.db.ExecContext(r.Context(), "DELETE FROM toolsmith_admin_sessions WHERE expires_at<=?", now)
+	var found int
+	err = a.db.QueryRowContext(r.Context(), "SELECT 1 FROM toolsmith_admin_sessions WHERE token_hash=? AND expires_at>?", hashOAuthToken(cookie.Value), now).Scan(&found)
+	if err != nil {
 		return "", false
 	}
-	return record.username, true
+	return strings.TrimSpace(os.Getenv("TOOLSMITH_OAUTH_USERNAME")), true
 }
 
 func oauthAuthorizeRequestHash(values url.Values) string {

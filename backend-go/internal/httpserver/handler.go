@@ -1,13 +1,16 @@
 package httpserver
 
 import (
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/brain"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/brainwatch"
 	browserclient "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/browser"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
@@ -73,17 +76,19 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 		db = store.DB()
 	}
 	browserManager := browserclient.NewManager(token, db)
-	terminalManager := terminalclient.NewManager(token)
+	terminalManager := terminalclient.NewManagerWithDB(token, db)
 	upstreamManager := coremcp.NewUpstreamManager(db)
+	var brainManager *brain.Manager
 	if store != nil {
 		policies = controlplane.New(store.DB(), bus)
+		brainManager = brain.New(store.DB(), bus)
 	}
-	registry, registryErr := coremcp.RegisterCoreTools(coremcp.ToolConfig{Workspace: workspace, DB: func() *sql.DB {
+	registry, registryErr := coremcp.RegisterCoreTools(coremcp.ToolConfig{Workspace: workspace, Brain: brainManager, DB: func() *sql.DB {
 		if store != nil {
 			return store.DB()
 		}
 		return nil
-	}(), Policy: policies, Browser: browserManager, Upstream: upstreamManager})
+	}(), Policy: policies, Browser: browserManager, Upstream: upstreamManager, Bus: bus})
 	var mcpHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "MCP core tools unavailable", http.StatusServiceUnavailable)
 	})
@@ -110,6 +115,36 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 		mux.Handle("/oauth/revoke", oauthRevocationEndpoint(store.DB()))
 		oauthAuthorizeHandler = http.HandlerFunc(oauthAuthorization.serveAuthorize)
 		mux.Handle("/admin/session", http.HandlerFunc(oauthAuthorization.serveSession))
+		mux.Handle("/api/projects/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !validBearerToken(r, token) {
+				writeDashboardError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+			if len(parts) == 3 && parts[0] == "api" && parts[1] == "projects" {
+				project, err := url.PathUnescape(parts[2])
+				if err != nil || project == "" {
+					writeDashboardError(w, http.StatusNotFound, "project not found")
+					return
+				}
+				serveProjectDetail(w, r, store.DB(), project)
+				return
+			}
+			if len(parts) != 5 || parts[0] != "api" || parts[1] != "projects" || parts[3] != "brain" {
+				protocolNotFound(w, r)
+				return
+			}
+			project, err := url.PathUnescape(parts[2])
+			if err != nil || project == "" {
+				protocolNotFound(w, r)
+				return
+			}
+			brainManager.ServeProject(w, r, project, parts[4])
+		}))
+		mux.Handle("/brain/v1/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			action := strings.TrimPrefix(strings.TrimSuffix(r.URL.Path, "/"), "/brain/v1/")
+			brainManager.ServeHub(w, r, action)
+		}))
 		if registryErr == nil {
 			dashboardAPI := newDashboardEndpoint(store, policies, registry, token)
 			mux.Handle("/api/dashboard", dashboardAPI)
@@ -149,6 +184,14 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 	mux.Handle("/api/", apiHandler)
 	mux.Handle("/", files)
 	return &ApplicationHandler{handler: mux, browser: browserManager, upstream: upstreamManager, terminal: terminalManager}
+}
+
+func validBearerToken(r *http.Request, token string) bool {
+	if strings.TrimSpace(token) == "" {
+		return false
+	}
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	return len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") && len(parts[1]) == len(token) && subtle.ConstantTimeCompare([]byte(parts[1]), []byte(token)) == 1
 }
 
 func health(w http.ResponseWriter, r *http.Request) {

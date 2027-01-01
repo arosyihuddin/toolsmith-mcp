@@ -2,9 +2,7 @@ package mcp
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,6 +13,7 @@ import (
 	"time"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
+	"github.com/google/uuid"
 )
 
 var (
@@ -47,13 +46,7 @@ func projectToolDefinitions() []Tool {
 	}
 }
 
-func newID() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("id-%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b)
-}
+func newID() string      { return uuid.NewString() }
 func projectNow() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 func ensureProject(ctx context.Context, db *sql.DB, path, agent string) (string, string, error) {
 	if path == "" {
@@ -206,13 +199,18 @@ func projectTool(ctx context.Context, c ToolConfig, args map[string]any) (any, e
 		if action == "append" && strings.TrimSpace(current) != "" {
 			summary = strings.TrimRight(current, "\n") + "\n\n" + text
 		}
+		if c.Brain != nil {
+			if e = c.Brain.RecordProjectChange(ctx, id, "summary", "summary", map[string]any{"kind": "summary", "text": summary}, agent); e != nil {
+				return nil, e
+			}
+		}
 		if _, e = c.DB.ExecContext(ctx, "UPDATE projects SET summary=?,summary_updated_by=?,summary_updated_at=?,updated_at=? WHERE id=?", summary, agent, projectNow(), projectNow(), id); e != nil {
 			return nil, e
 		}
 		projectActivity(ctx, c.DB, id, agent, "project_summary", action)
 		return map[string]any{"project": map[string]string{"id": id, "name": projectName}, "summaryLength": len(summary), "updatedBy": agent}, nil
 	case "project_todo":
-		return projectTodo(ctx, c.DB, id, projectName, agent, args)
+		return projectTodo(ctx, c.DB, c.Brain, id, projectName, agent, args)
 	case "project_handoff":
 		summary, e := stringArg(args, "summary", true)
 		if e != nil {
@@ -241,6 +239,11 @@ func projectTool(ctx context.Context, c ToolConfig, args map[string]any) (any, e
 		idNote := newID()
 		now := projectNow()
 		encode := func(v []string) string { b, _ := json.Marshal(v); return string(b) }
+		if c.Brain != nil {
+			if e = c.Brain.RecordProjectChange(ctx, id, "handoff", idNote, map[string]any{"kind": "handoff", "summary": summary, "done": done, "next": next, "files": files, "pinned": false}, agent); e != nil {
+				return nil, e
+			}
+		}
 		if _, e = c.DB.ExecContext(ctx, "INSERT INTO project_notes(id,project_id,kind,agent,summary,done,next,files,pinned,created_at,updated_at) VALUES(?,?,'handoff',?,?,?,?,?,0,?,?)", idNote, id, agent, summary, encode(done), encode(next), encode(files), now, now); e != nil {
 			return nil, e
 		}
@@ -254,7 +257,16 @@ func projectTool(ctx context.Context, c ToolConfig, args map[string]any) (any, e
 				}
 				if exists == 0 {
 					todo := newID()
-					_, e = c.DB.ExecContext(ctx, "INSERT INTO project_todos(id,project_id,title,status,position,updated_by,created_at,updated_at) VALUES(?,?,?,'pending',(SELECT coalesce(max(position),0)+1 FROM project_todos WHERE project_id=?),?,?,?)", todo, id, title, id, agent, now, now)
+					var position int
+					if e = c.DB.QueryRowContext(ctx, "SELECT coalesce(max(position),0)+1 FROM project_todos WHERE project_id=?", id).Scan(&position); e != nil {
+						return nil, e
+					}
+					if c.Brain != nil {
+						if e = c.Brain.RecordProjectChange(ctx, id, "todo", todo, map[string]any{"kind": "todo", "title": title, "status": "pending", "position": position}, agent); e != nil {
+							return nil, e
+						}
+					}
+					_, e = c.DB.ExecContext(ctx, "INSERT INTO project_todos(id,project_id,title,status,position,updated_by,created_at,updated_at) VALUES(?,?,?,'pending',?,?,?,?)", todo, id, title, position, agent, now, now)
 					if e != nil {
 						return nil, e
 					}
@@ -301,7 +313,7 @@ func searchProjectDB(ctx context.Context, db *sql.DB, project, query string, kin
 	}
 	return map[string]any{"items": items}, rows.Err()
 }
-func projectTodo(ctx context.Context, db *sql.DB, id, name, agent string, args map[string]any) (any, error) {
+func projectTodo(ctx context.Context, db *sql.DB, recorder ProjectChangeRecorder, id, name, agent string, args map[string]any) (any, error) {
 	action, e := stringArg(args, "action", true)
 	if e != nil {
 		return nil, e
@@ -319,28 +331,44 @@ func projectTodo(ctx context.Context, db *sql.DB, id, name, agent string, args m
 		if status == "" {
 			status = "pending"
 		}
-		_, e = db.ExecContext(ctx, "INSERT INTO project_todos(id,project_id,title,status,position,updated_by,created_at,updated_at) VALUES(?,?,?, ?, (SELECT coalesce(max(position),0)+1 FROM project_todos WHERE project_id=?),?,?,?)", newID(), id, title, status, id, agent, now, now)
+		todoID = newID()
+		var position int
+		if e = db.QueryRowContext(ctx, "SELECT coalesce(max(position),0)+1 FROM project_todos WHERE project_id=?", id).Scan(&position); e != nil {
+			return nil, e
+		}
+		if recorder != nil {
+			if e = recorder.RecordProjectChange(ctx, id, "todo", todoID, map[string]any{"kind": "todo", "title": title, "status": status, "position": position}, agent); e != nil {
+				return nil, e
+			}
+		}
+		_, e = db.ExecContext(ctx, "INSERT INTO project_todos(id,project_id,title,status,position,updated_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)", todoID, id, title, status, position, agent, now, now)
 	case "update":
 		if todoID == "" {
 			return nil, fmt.Errorf("id is required for update")
 		}
-		var exists int
-		if e = db.QueryRowContext(ctx, "SELECT count(*) FROM project_todos WHERE id=? AND project_id=?", todoID, id).Scan(&exists); e != nil {
+		var currentTitle, currentStatus string
+		var position int
+		if e = db.QueryRowContext(ctx, "SELECT title,status,position FROM project_todos WHERE id=? AND project_id=?", todoID, id).Scan(&currentTitle, &currentStatus, &position); e != nil {
+			if e == sql.ErrNoRows {
+				return nil, fmt.Errorf("todo not found")
+			}
 			return nil, e
-		}
-		if exists == 0 {
-			return nil, fmt.Errorf("todo not found")
 		}
 		if title == "" && status == "" {
 			return nil, fmt.Errorf("title or status is required for update")
 		}
 		if title != "" {
-			title = redactProjectSecrets(title)
-			_, e = db.ExecContext(ctx, "UPDATE project_todos SET title=?,updated_by=?,updated_at=? WHERE id=? AND project_id=?", title, agent, now, todoID, id)
+			currentTitle = redactProjectSecrets(title)
 		}
-		if e == nil && status != "" {
-			_, e = db.ExecContext(ctx, "UPDATE project_todos SET status=?,updated_by=?,updated_at=? WHERE id=? AND project_id=?", status, agent, now, todoID, id)
+		if status != "" {
+			currentStatus = status
 		}
+		if recorder != nil {
+			if e = recorder.RecordProjectChange(ctx, id, "todo", todoID, map[string]any{"kind": "todo", "title": currentTitle, "status": currentStatus, "position": position}, agent); e != nil {
+				return nil, e
+			}
+		}
+		_, e = db.ExecContext(ctx, "UPDATE project_todos SET title=?,status=?,updated_by=?,updated_at=? WHERE id=? AND project_id=?", currentTitle, currentStatus, agent, now, todoID, id)
 	case "remove":
 		if todoID == "" {
 			return nil, fmt.Errorf("id is required for remove")
@@ -351,6 +379,11 @@ func projectTodo(ctx context.Context, db *sql.DB, id, name, agent string, args m
 		}
 		if exists == 0 {
 			return nil, fmt.Errorf("todo not found")
+		}
+		if recorder != nil {
+			if e = recorder.RecordProjectChange(ctx, id, "todo", todoID, json.RawMessage("null"), agent); e != nil {
+				return nil, e
+			}
 		}
 		_, e = db.ExecContext(ctx, "DELETE FROM project_todos WHERE id=? AND project_id=?", todoID, id)
 	case "list":

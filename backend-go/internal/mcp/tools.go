@@ -19,14 +19,21 @@ import (
 
 	browserclient "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/browser"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/processutil"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/securefs"
 )
+
+type ProjectChangeRecorder interface {
+	RecordProjectChange(context.Context, string, string, string, any, string) error
+}
 
 type ToolConfig struct {
 	Workspace string
 	BinaryDir string
 	DB        *sql.DB
+	Bus       *events.Bus
+	Brain     ProjectChangeRecorder
 	Policy    *controlplane.Manager
 	Browser   *browserclient.Manager
 	Upstream  *UpstreamLifecycle

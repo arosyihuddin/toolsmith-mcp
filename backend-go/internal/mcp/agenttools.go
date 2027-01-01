@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/securefs"
 	"github.com/google/uuid"
 	"io"
@@ -1130,7 +1131,7 @@ func composeMemoryGo(parts memoryPartsGo) string {
 func uuidString() string {
 	return uuid.NewString()
 }
-func commitBrainMemory(ctx context.Context, db *sql.DB, project, kind, id, expected string, content *string, author string) (string, error) {
+func commitBrainMemory(ctx context.Context, db *sql.DB, bus *events.Bus, project, kind, id, expected string, content *string, author string) (string, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -1208,6 +1209,9 @@ func commitBrainMemory(ctx context.Context, db *sql.DB, project, kind, id, expec
 	}
 	if err = tx.Commit(); err != nil {
 		return "", err
+	}
+	if bus != nil {
+		bus.PublishBrain(events.BrainChange{Project: project, Brain: brain, Origin: origin, Source: "local"})
 	}
 	return revision, nil
 }
@@ -1302,7 +1306,7 @@ func projectMemoryTool(ctx context.Context, c ToolConfig, a map[string]any) (any
 		parts := memoryPartsGo{Title: title, Status: status, SupersededBy: superseded, Body: body}
 		content := composeMemoryGo(parts)
 		id = uuidString()
-		next, err := commitBrainMemory(ctx, c.DB, project, kind, id, "", &content, "toolsmith-go")
+		next, err := commitBrainMemory(ctx, c.DB, c.Bus, project, kind, id, "", &content, "toolsmith-go")
 		if err != nil {
 			return nil, err
 		}
@@ -1321,7 +1325,7 @@ func projectMemoryTool(ctx context.Context, c ToolConfig, a map[string]any) (any
 	}
 	old := parseMemoryGo(oldContent)
 	if textValue == nil && hasText {
-		next, err := commitBrainMemory(ctx, c.DB, project, kind, id, revision, nil, "toolsmith-go")
+		next, err := commitBrainMemory(ctx, c.DB, c.Bus, project, kind, id, revision, nil, "toolsmith-go")
 		if err != nil {
 			return nil, err
 		}
@@ -1374,7 +1378,7 @@ func projectMemoryTool(ctx context.Context, c ToolConfig, a map[string]any) (any
 		status = "superseded"
 	}
 	content := composeMemoryGo(memoryPartsGo{Title: title, Status: status, SupersededBy: superseded, Body: body})
-	next, err := commitBrainMemory(ctx, c.DB, project, kind, id, revision, &content, "toolsmith-go")
+	next, err := commitBrainMemory(ctx, c.DB, c.Bus, project, kind, id, revision, &content, "toolsmith-go")
 	if err != nil {
 		return nil, err
 	}

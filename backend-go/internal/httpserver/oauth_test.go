@@ -248,3 +248,43 @@ func assertOAuthError(t *testing.T, rec *httptest.ResponseRecorder, status int, 
 		t.Fatalf("status=%d error=%q, want status=%d error=%q", rec.Code, body["error"], status, code)
 	}
 }
+
+func TestAdminSessionSurvivesAuthorizationHandlerRecreation(t *testing.T) {
+	store, _ := newOAuthTestHandler(t)
+	t.Setenv("TOOLSMITH_OAUTH_USERNAME", "admin")
+	token := "persistent-admin-session-token"
+	if _, err := store.DB().Exec(`INSERT INTO toolsmith_admin_sessions(token_hash,expires_at) VALUES(?,?)`, hashOAuthToken(token), time.Now().Unix()+300); err != nil {
+		t.Fatal(err)
+	}
+	// A new handler models a process restart while reusing the same SQLite file.
+	second := newOAuthAuthorization(store.DB(), newStaticHandler(t.TempDir()))
+	req := httptest.NewRequest(http.MethodGet, "/admin/session", nil)
+	req.AddCookie(&http.Cookie{Name: "toolsmith_session", Value: token})
+	rec := httptest.NewRecorder()
+	second.serveSession(rec, req)
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["authenticated"] != true || body["username"] != "admin" {
+		t.Fatalf("session after restart=%v", body)
+	}
+}
+
+func TestAdminSessionExpiryIsEnforcedAndPruned(t *testing.T) {
+	store, _ := newOAuthTestHandler(t)
+	token := "expired-admin-session-token"
+	if _, err := store.DB().Exec(`INSERT INTO toolsmith_admin_sessions(token_hash,expires_at) VALUES(?,?)`, hashOAuthToken(token), time.Now().Unix()-1); err != nil {
+		t.Fatal(err)
+	}
+	a := newOAuthAuthorization(store.DB(), newStaticHandler(t.TempDir()))
+	req := httptest.NewRequest(http.MethodGet, "/admin/session", nil)
+	req.AddCookie(&http.Cookie{Name: "toolsmith_session", Value: token})
+	if _, ok := a.session(req); ok {
+		t.Fatal("expired session accepted")
+	}
+	var count int
+	if err := store.DB().QueryRow("SELECT count(*) FROM toolsmith_admin_sessions WHERE token_hash=?", hashOAuthToken(token)).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("expired rows=%d err=%v", count, err)
+	}
+}

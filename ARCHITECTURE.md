@@ -17,7 +17,8 @@ toolsmith-mcp/
 │       ├── httpserver/            # HTTP API, auth wiring, static UI
 │       ├── controlplane/          # policy, exposure, approval
 │       ├── database/              # SQLite store dan SQL migrations
-│       ├── terminal/              # PTY dan WebSocket sessions
+│       ├── terminal/              # PTY, owner-scoped persistent sessions dan WebSocket I/O
+│       ├── brain/                 # pairing, journal exchange dan conflict resolution
 │       ├── browser/               # extension WebSocket protocol
 │       ├── servermode/            # host/server collectors
 │       └── cli/                   # install, update, rollback dan service control
@@ -55,7 +56,8 @@ toolsmith-mcp/
 | `internal/httpserver` | HTTP routing, authentication, API dan static SPA |
 | `internal/controlplane` | Exposure, permission, custom rules dan approval |
 | `internal/database` | SQLite persistence dan SQL migrations |
-| `internal/terminal` | PTY session lifecycle, resize dan WebSocket I/O |
+| `internal/terminal` | PTY lifecycle, SQLite session history, owner scoping, resize dan WebSocket I/O |
+| `internal/brain` | Hub/replica pairing, one-time invitation, journal replication dan conflict resolution |
 | `internal/browser` | Extension authentication, command routing dan lifecycle |
 | `internal/servermode` | On-demand host/service collectors |
 | `internal/cli` | Per-user installation, update and rollback; systemd user service on Linux, manual-process install on Windows/macOS |
@@ -72,7 +74,13 @@ toolsmith-mcp/
 - Bound request sizes, output, concurrency, session lifetime and external command
   duration.
 - Clean up PTYs, WebSockets, subprocesses and temporary resources on timeout,
-  disconnect, cancellation and shutdown.
+  disconnect, cancellation and shutdown. Terminal history is persisted in SQLite;
+  a live OS process is not resurrected after backend restart.
+- Persist admin OAuth sessions as hashed token + expiry in the TypeScript-compatible
+  `toolsmith_admin_sessions` SQLite schema.
+- Brain pairing uses one-time expiring invitations, per-replica credentials,
+  append-only revision journals and explicit conflict resolution. API access stays
+  bearer-authenticated; replication endpoints use replica credentials.
 - Never use production databases, credentials, ports or services in tests.
 
 ## Validation

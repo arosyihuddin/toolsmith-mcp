@@ -354,11 +354,16 @@ bergantung pada server yang dikonfigurasi dan aktif.
 2. Dashboard/control-plane API belum parity penuh: bulk settings, autentikasi dashboard
    yang mengikuti session/cookie sebelumnya, approval history persisten, call-log
    filter/search/pagination, dan telemetry/topic collectors masih terbatas.
-3. Brain: wire endpoint `/brain/v1/watch` tersedia, tetapi hub/replica pairing,
-   journal exchange, conflict resolution, scheduler, dan event capture write path
-   belum dipindahkan sepenuhnya.
-4. Terminal: session in-memory hilang saat restart dan belum punya ownership terpisah
-   per user; shell lifecycle/command scope juga bergantung pada kemampuan host.
+3. Brain: hub/replica pairing, invitation, journal exchange, snapshot, conflict
+   detection/resolution, dan event capture local write path sudah dipindahkan pada
+   branch ini. Background scheduler/watch reconnect, hub-side peer management/revoke
+   console actions, dan crash-recovery parity masih belum lengkap; replica sync
+   otomatis berjalan saat join dan selebihnya melalui retry/manual trigger.
+4. Terminal: metadata/output session tersimpan di SQLite dan dipisahkan dengan hash
+   bearer-token owner. Proses OS yang masih hidup tidak dapat dipulihkan setelah
+   backend restart; satu server bearer token tetap merupakan satu ownership domain,
+   bukan isolasi per login user. Windows ConPTY sudah diimplementasikan tetapi
+   memerlukan runtime test pada Windows asli.
 5. Browser: protocol dan 27 tool terdaftar, tetapi live extension belum diuji dalam
    sesi ini; perilaku aktual tetap bergantung pada versi extension dan browser.
 6. Upstream: fake stdio telah diuji; upstream sungguhan belum diuji. Server-initiated
@@ -368,7 +373,7 @@ bergantung pada server yang dikonfigurasi dan aktif.
    tidak diekspos; certificate stores distro-specific belum seluruhnya dipindai;
    Docker SSH/TLS contexts belum didukung; parser Nginx bukan grammar penuh.
 8. Desktop/OS: screenshot/window/app discovery masih Linux/Hyprland-specific; adapter
-   Windows/macOS memiliki installer manual-process, tetapi secure filesystem primitives dan desktop input native masih Linux-only; interactive PTY tersedia di Linux/macOS tetapi belum di Windows. CLI `setup-input`/ydotool daemon + uinput permission,
+   Windows/macOS memiliki installer manual-process, tetapi secure filesystem primitives dan desktop input native masih Linux-only; interactive PTY tersedia di Linux/macOS dan Windows ConPTY; Windows masih menunggu runtime acceptance test. CLI `setup-input`/ydotool daemon + uinput permission,
    `setup-token`, `reset-password`, nightly fallback, dan legacy `.env` migration
    masih tertunda.
 9. CLI release: clean install/update/rollback pada host systemd disposable belum
@@ -466,4 +471,30 @@ memerlukan persetujuan terpisah.
 
 ### Validation and remaining parity gaps
 - Unit tests cover PTY lifecycle, resize, input/output, WebSocket protocol/auth, project root boundaries, systemd-scope command construction, server-mode routes, systemd/PM2/Nginx fake command outputs, Docker Engine fake HTTP API, Docker log multiplexing, disk parsing, action policy, and process safety.
-- Still not fully at feature parity: terminal API does not yet persist sessions across backend restarts; no server-side shell history or per-user session ownership beyond bearer auth; systemd user-scope availability depends on the service account's user manager; sudo-password based privileged actions are not ported (system services/Nginx actions require Go process root); PM2/systemd metrics and event-driven log streaming are less complete than TS; firewall rule mutation is intentionally not exposed; certificate discovery currently reads Nginx and Let's Encrypt paths but does not parse every distro-specific certificate store; process CPU sampling is an approximation based on `/proc` ticks; Docker `DOCKER_HOST` supports Unix and HTTP/TCP but not SSH/TLS credential contexts; Nginx parser handles common server directives but is not a full Nginx grammar; live event-watch POST remains on existing dashboard-event fallback/polling behavior.
+- Still not fully at feature parity: terminal API persists session metadata/output, but cannot restore live OS processes after backend restart; owner scope is based on the configured bearer token rather than separate dashboard identities; systemd user-scope availability depends on the service account's user manager; sudo-password based privileged actions are not ported (system services/Nginx actions require Go process root); PM2/systemd metrics and event-driven log streaming are less complete than TS; firewall rule mutation is intentionally not exposed; certificate discovery currently reads Nginx and Let's Encrypt paths but does not parse every distro-specific certificate store; process CPU sampling is an approximation based on `/proc` ticks; Docker `DOCKER_HOST` supports Unix and HTTP/TCP but not SSH/TLS credential contexts; Nginx parser handles common server directives but is not a full Nginx grammar; live event-watch POST remains on existing dashboard-event fallback/polling behavior.
+
+
+## Fase 4 — Brain pairing, terminal persistence, Windows ConPTY, admin session (1 Januari 2027)
+
+### Brain
+- Added `internal/brain` and authenticated project endpoints `/api/projects/:id/brain/{status,memory,history,archives,peers,pending,conflicts,hub,invite,join,resolve,retry,disconnect}`.
+- Hub invitation is one-time, expires after 10 minutes, and stores only a digest. Pairing provisions a distinct replica credential; `/brain/v1/{preview,join,exchange,leave}` requires that credential and validates protocol version, replica identity, allowed categories, journal ancestry and bounded request size.
+- Hub/replica setup seeds a snapshot of selected summary, handoff, todo, decision and knowledge records. Journal events are append-only; divergent tips are surfaced as conflicts, and resolution must submit the exact current tip revisions.
+- `project_memory` publishes Brain change events after its SQLite transaction commits. Local and incoming journal events update the project projections.
+- Remaining: persistent watch/reconnect scheduler and automatic ongoing sync are not fully ported. Initial join syncs once; later sync can be triggered by `retry`. Full peer revoke/recovery and exhaustive TypeScript edge-case parity still require additional work.
+
+### Terminal
+- Session metadata and bounded output history are stored in `terminal_sessions` with an owner key derived from the server bearer token. Manual delete removes the record; backend shutdown preserves an exited snapshot. Restart marks stale `running` records as exited because the OS process/PTY cannot be safely reattached.
+- Linux PTY tests cover create/input/output/dispose and metadata restoration. Project-scope cwd validation remains enforced.
+- Windows now uses ConPTY through `github.com/aymanbagabas/go-pty` with input/output, resize, process wait, WebSocket lifecycle and SQLite history. Cross-compilation and a Windows-only runtime test are present; actual Windows execution was not available in this Linux session.
+- Ownership is server-token scoped, not per dashboard login: all callers holding the same configured bearer token share one terminal owner namespace.
+
+### Admin OAuth session
+- `toolsmith_admin_sessions` now stores only `token_hash` and `expires_at`, matching the TypeScript SQLite table shape. Raw cookie tokens are never persisted. Expired rows are pruned and rejected; sessions survive handler recreation/restart when the same SQLite file is reused.
+- Username remains resolved from the configured OAuth admin environment, matching the Go auth configuration. No credential or production database was accessed.
+
+### Validation
+- Added tests for Brain hub invitation, preview/join, journal exchange, snapshot, conflict detection/resolution, stale-tip rejection, malformed journal events, API bearer authentication and replica initial sync.
+- Added tests for terminal SQLite persistence/owner separation and admin session persistence/expiry/TypeScript schema compatibility.
+- Windows-only ConPTY runtime test is compile-checked on this host, not executed on Windows hardware/runtime.
+- No Dev server restart, production access, commit or push was performed.

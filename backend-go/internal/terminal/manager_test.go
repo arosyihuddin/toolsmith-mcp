@@ -1,6 +1,9 @@
+//go:build !windows
+
 package terminal
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
 	"github.com/gorilla/websocket"
 )
 
@@ -210,4 +214,54 @@ func TestTerminalIdleCleanupAfterDisconnect(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("idle terminal was not cleaned up")
+}
+
+func TestTerminalMetadataPersistsAcrossManagerRestartAndIsOwnerScoped(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("TOOLSMITH_SCOPE_COMMANDS", "0")
+	t.Setenv("TOOLSMITH_TERMINAL_IDLE_TIMEOUT_MS", "0")
+	store, err := database.OpenPath(context.Background(), filepath.Join(t.TempDir(), "terminals.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	first := NewManagerWithDB("owner-token", store.DB())
+	info, err := first.Create(t.TempDir(), "persistent", "general", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.input(info.ID, "stty -echo; printf 'PERSIST_MARKER\\n'\n") {
+		t.Fatal("terminal input failed")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got, ok := first.Get(info.ID); ok {
+			_ = got
+		}
+		first.mu.RLock()
+		output := first.items[info.ID].output
+		first.mu.RUnlock()
+		if strings.Contains(output, "PERSIST_MARKER") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	first.DisposeAll()
+	second := NewManagerWithDB("owner-token", store.DB())
+	defer second.DisposeAll()
+	got, ok := second.Get(info.ID)
+	if !ok || got.Status != "exited" || got.ExitCode == nil {
+		t.Fatalf("restored terminal=%+v ok=%v", got, ok)
+	}
+	second.mu.RLock()
+	output := second.items[info.ID].output
+	second.mu.RUnlock()
+	if !strings.Contains(output, "PERSIST_MARKER") {
+		t.Fatalf("persisted output missing: %q", output)
+	}
+	other := NewManagerWithDB("different-owner", store.DB())
+	defer other.DisposeAll()
+	if _, ok := other.Get(info.ID); ok {
+		t.Fatal("terminal leaked to another owner")
+	}
 }

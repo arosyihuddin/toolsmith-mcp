@@ -408,3 +408,154 @@ func TestConfiguredAPITokenPrefersEnvironmentAndFailsClosedOnInvalidConfig(t *te
 		t.Fatal("invalid config must not produce an API token")
 	}
 }
+
+func TestBrainProjectRoutesRequireAPITokenAndExposePairingState(t *testing.T) {
+	t.Setenv("TOOLSMITH_API_TOKEN", "brain-console-test-token")
+	store, err := database.OpenPath(context.Background(), filepath.Join(t.TempDir(), "brain-console.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	project := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	now := "2027-01-01T00:00:00Z"
+	if _, err := store.DB().Exec(`INSERT INTO projects(id,name,root,created_at,updated_at) VALUES(?,?,?,?,?)`, project, "brain-test", t.TempDir(), now, now); err != nil {
+		t.Fatal(err)
+	}
+	app := NewHandlerWithStore(t.TempDir(), store, events.New())
+	defer app.Close()
+	call := func(method, action, body, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/projects/"+project+"/brain/"+action, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+		return rec
+	}
+	if got := call(http.MethodGet, "status", "", ""); got.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status=%d body=%s", got.Code, got.Body.String())
+	}
+	created := call(http.MethodPost, "hub", `{"confirm":true,"categories":["knowledge","decision"]}`, "brain-console-test-token")
+	if created.Code != http.StatusOK {
+		t.Fatalf("hub status=%d body=%s", created.Code, created.Body.String())
+	}
+	status := call(http.MethodGet, "status", "", "brain-console-test-token")
+	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"mode":"hub"`) {
+		t.Fatalf("status=%d body=%s", status.Code, status.Body.String())
+	}
+	review := call(http.MethodGet, "review", "", "brain-console-test-token")
+	if review.Code != http.StatusOK || !strings.Contains(review.Body.String(), `"notes":[]`) || !strings.Contains(review.Body.String(), `"activity":[]`) {
+		t.Fatalf("review=%d body=%s", review.Code, review.Body.String())
+	}
+	preview := call(http.MethodPost, "preview", `{"categories":["summary","knowledge"]}`, "brain-console-test-token")
+	if preview.Code != http.StatusOK || !strings.Contains(preview.Body.String(), `"local"`) || !strings.Contains(preview.Body.String(), `"counts"`) {
+		t.Fatalf("preview=%d body=%s", preview.Code, preview.Body.String())
+	}
+}
+
+func TestConsoleProjectDetailAPIContract(t *testing.T) {
+	t.Setenv("TOOLSMITH_API_TOKEN", "console-instance-token")
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# Agent instructions\nUse Go."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := database.OpenPath(context.Background(), filepath.Join(t.TempDir(), "project-detail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const projectID = "11111111-1111-4111-8111-111111111111"
+	if _, err := store.DB().Exec(`INSERT INTO projects(id,name,root,summary,summary_updated_by,summary_updated_at,last_agent,last_active_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, projectID, "toolsmith-mcp", root, "Project summary", "agent-a", "2027-01-01T00:00:00Z", "agent-a", "2027-01-01T00:00:00Z", "2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO project_notes(id,project_id,kind,agent,summary,done,next,files,pinned,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, "note-1", projectID, "handoff", "agent-a", "Handoff summary", `["done item"]`, `["next item"]`, `["backend-go/main.go"]`, 1, "2027-01-01T00:00:00Z", "2027-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO project_todos(id,project_id,title,status,position,updated_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, "todo-1", projectID, "Fix detail API", "in_progress", 2, "agent-a", "2027-01-01T00:00:00Z", "2027-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO project_todos(id,project_id,title,status,position,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, "todo-2", projectID, "Already done", "completed", 1, "2026-12-31T00:00:00Z", "2026-12-31T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO project_activity(id,project_id,session_id,agent,action,detail,path,created_at) VALUES(?,?,?,?,?,?,?,?)`, "activity-1", projectID, "session-1", "agent-a", "edit", "updated handler", "backend-go/main.go", "2027-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHandlerWithStore(t.TempDir(), store, events.New())
+	defer handler.Close()
+	request := func(method, path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res
+	}
+	response := request(http.MethodGet, "/api/projects/"+projectID, "console-instance-token")
+	if response.Code != http.StatusOK {
+		t.Fatalf("detail status=%d body=%s", response.Code, response.Body.String())
+	}
+	if got := response.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Fatalf("content type=%q", got)
+	}
+	var body struct {
+		Project struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			Summary   string `json:"summary"`
+			OpenTodos int    `json:"openTodos"`
+			Notes     int    `json:"notes"`
+		} `json:"project"`
+		RepoDocs []struct {
+			File      string `json:"file"`
+			Content   string `json:"content"`
+			Truncated bool   `json:"truncated"`
+		} `json:"repoDocs"`
+		Notes []struct {
+			ID     string   `json:"id"`
+			Done   []string `json:"done"`
+			Next   []string `json:"next"`
+			Files  []string `json:"files"`
+			Pinned bool     `json:"pinned"`
+		} `json:"notes"`
+		Todos []struct {
+			ID        string `json:"id"`
+			ProjectID string `json:"projectId"`
+			Status    string `json:"status"`
+			Position  int    `json:"position"`
+		} `json:"todos"`
+		Activity []struct {
+			ID        string `json:"id"`
+			ProjectID string `json:"projectId"`
+			SessionID string `json:"sessionId"`
+			Path      string `json:"path"`
+		} `json:"activity"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Project.ID != projectID || body.Project.Name != "toolsmith-mcp" || body.Project.Summary != "Project summary" || body.Project.OpenTodos != 1 || body.Project.Notes != 1 {
+		t.Fatalf("project view mismatch: %+v", body.Project)
+	}
+	if len(body.RepoDocs) != 1 || body.RepoDocs[0].File != "AGENTS.md" || !strings.Contains(body.RepoDocs[0].Content, "Use Go.") || body.RepoDocs[0].Truncated {
+		t.Fatalf("repo docs mismatch: %+v", body.RepoDocs)
+	}
+	if len(body.Notes) != 1 || body.Notes[0].ID != "note-1" || !body.Notes[0].Pinned || len(body.Notes[0].Done) != 1 || len(body.Notes[0].Next) != 1 || len(body.Notes[0].Files) != 1 {
+		t.Fatalf("notes mismatch: %+v", body.Notes)
+	}
+	if len(body.Todos) != 2 || body.Todos[0].ID != "todo-2" || body.Todos[1].ProjectID != projectID || body.Todos[1].Status != "in_progress" || body.Todos[1].Position != 2 {
+		t.Fatalf("todos mismatch: %+v", body.Todos)
+	}
+	if len(body.Activity) != 1 || body.Activity[0].ProjectID != projectID || body.Activity[0].SessionID != "session-1" || body.Activity[0].Path != "backend-go/main.go" {
+		t.Fatalf("activity mismatch: %+v", body.Activity)
+	}
+	if got := request(http.MethodGet, "/api/projects/"+projectID, "").Code; got != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status=%d", got)
+	}
+	if got := request(http.MethodGet, "/api/projects/99999999-9999-4999-8999-999999999999", "console-instance-token").Code; got != http.StatusNotFound {
+		t.Fatalf("missing project status=%d", got)
+	}
+	if got := request(http.MethodPatch, "/api/projects/"+projectID, "console-instance-token").Code; got != http.StatusMethodNotAllowed {
+		t.Fatalf("unsupported method status=%d", got)
+	}
+}

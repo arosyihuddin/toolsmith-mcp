@@ -3,7 +3,10 @@
 package terminal
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +50,7 @@ type record struct {
 	done         chan struct{}
 	exited       chan struct{}
 	closed       bool
+	ownerID      string
 }
 type socket struct {
 	conn *websocket.Conn
@@ -77,9 +81,13 @@ type Manager struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	upgrader websocket.Upgrader
+	db       *sql.DB
+	ownerID  string
 }
 
-func NewManager(token string) *Manager {
+func NewManager(token string) *Manager { return NewManagerWithDB(token, nil) }
+
+func NewManagerWithDB(token string, db *sql.DB) *Manager {
 	root := os.Getenv("TOOLSMITH_TERMINAL_ROOT")
 	if root == "" {
 		if u, err := user.Current(); err == nil {
@@ -98,12 +106,67 @@ func NewManager(token string) *Manager {
 			idle = time.Duration(n) * time.Millisecond
 		}
 	}
-	m := &Manager{items: map[string]*record{}, root: root, token: token, idle: idle, stop: make(chan struct{}), upgrader: websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: func(*http.Request) bool { return true }}}
+	digest := sha256.Sum256([]byte(token))
+	m := &Manager{items: map[string]*record{}, root: root, token: token, idle: idle, stop: make(chan struct{}), db: db, ownerID: hex.EncodeToString(digest[:]), upgrader: websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: func(*http.Request) bool { return true }}}
+	m.restoreHistory()
 	if idle > 0 {
 		go m.reapIdle()
 	}
 	return m
 }
+func (m *Manager) restoreHistory() {
+	if m.db == nil {
+		return
+	}
+	_, _ = m.db.Exec(`UPDATE terminal_sessions SET status='exited',exit_code=-1,updated_at=? WHERE owner_id=? AND status='running'`, time.Now().UTC().Format(time.RFC3339Nano), m.ownerID)
+	rows, err := m.db.Query(`SELECT id,title,cwd,scope,COALESCE(workspace_root,''),status,created_at,updated_at,exit_code,output FROM terminal_sessions WHERE owner_id=? ORDER BY created_at DESC LIMIT 64`, m.ownerID)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var info Info
+		var created, updated string
+		var exit sql.NullInt64
+		var output string
+		if rows.Scan(&info.ID, &info.Title, &info.CWD, &info.Scope, &info.WorkspaceRoot, &info.Status, &created, &updated, &exit, &output) != nil {
+			continue
+		}
+		info.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+		info.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+		if exit.Valid {
+			code := int(exit.Int64)
+			info.ExitCode = &code
+		}
+		done, exited := make(chan struct{}), make(chan struct{})
+		close(done)
+		close(exited)
+		m.items[info.ID] = &record{Info: info, output: output, clients: map[*socket]bool{}, done: done, exited: exited, closed: false, ownerID: m.ownerID}
+	}
+}
+
+func (m *Manager) persist(r *record) {
+	if m.db == nil || r == nil {
+		return
+	}
+	var exit any
+	if r.ExitCode != nil {
+		exit = *r.ExitCode
+	}
+	_, _ = m.db.Exec(`UPDATE terminal_sessions SET status=?,updated_at=?,exit_code=?,output=? WHERE id=? AND owner_id=?`, r.Status, r.UpdatedAt.UTC().Format(time.RFC3339Nano), exit, r.output, r.ID, r.ownerID)
+}
+
+func (m *Manager) persistSnapshot(r *record) {
+	if m.db == nil || r == nil {
+		return
+	}
+	var exit any
+	if r.ExitCode != nil {
+		exit = *r.ExitCode
+	}
+	_, _ = m.db.Exec(`INSERT OR REPLACE INTO terminal_sessions(id,owner_id,title,cwd,scope,workspace_root,status,created_at,updated_at,exit_code,output) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, r.ID, r.ownerID, r.Title, r.CWD, r.Scope, nullableTerminalRoot(r.WorkspaceRoot), r.Status, r.CreatedAt.UTC().Format(time.RFC3339Nano), r.UpdatedAt.UTC().Format(time.RFC3339Nano), exit, r.output)
+}
+
 func (m *Manager) reapIdle() {
 	interval := time.Minute
 	if m.idle < interval {
@@ -230,7 +293,19 @@ func (m *Manager) Create(cwd, title, scope, workspaceRoot string) (Info, error) 
 		return Info{}, fmt.Errorf("start terminal: %w", err)
 	}
 	now := time.Now().UTC()
-	r := &record{Info: Info{ID: uuid.NewString(), Title: title, CWD: target, Scope: scope, WorkspaceRoot: root, Status: "running", CreatedAt: now, UpdatedAt: now}, cmd: cmd, file: file, clients: map[*socket]bool{}, done: make(chan struct{}), exited: make(chan struct{})}
+	r := &record{Info: Info{ID: uuid.NewString(), Title: title, CWD: target, Scope: scope, WorkspaceRoot: root, Status: "running", CreatedAt: now, UpdatedAt: now}, cmd: cmd, file: file, clients: map[*socket]bool{}, done: make(chan struct{}), exited: make(chan struct{}), ownerID: m.ownerID}
+	if m.db != nil {
+		_, err = m.db.Exec(`INSERT INTO terminal_sessions(id,owner_id,title,cwd,scope,workspace_root,status,created_at,updated_at,output) VALUES(?,?,?,?,?,?,?,?,?,?)`, r.ID, m.ownerID, r.Title, r.CWD, r.Scope, nullableTerminalRoot(r.WorkspaceRoot), r.Status, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), "")
+		if err != nil {
+			_ = file.Close()
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+			m.mu.Lock()
+			m.pending--
+			m.mu.Unlock()
+			return Info{}, fmt.Errorf("persist terminal: %w", err)
+		}
+	}
 	m.mu.Lock()
 	m.pending--
 	if m.closed {
@@ -245,6 +320,13 @@ func (m *Manager) Create(cwd, title, scope, workspaceRoot string) (Info, error) 
 	go m.wait(r)
 	return r.Info, nil
 }
+func nullableTerminalRoot(root string) any {
+	if root == "" {
+		return nil
+	}
+	return root
+}
+
 func (m *Manager) List(scope, root string) []Info {
 	var normalized string
 	if root != "" {
@@ -299,15 +381,22 @@ func (m *Manager) Dispose(id string) bool {
 	}
 	r.clients = map[*socket]bool{}
 	m.mu.Unlock()
-	_ = r.file.Close()
-	running := true
-	select {
-	case <-r.exited:
-		running = false
-	default:
+	if r.file != nil {
+		_ = r.file.Close()
+	}
+	running := r.cmd != nil
+	if running {
+		select {
+		case <-r.exited:
+			running = false
+		default:
+		}
 	}
 	if running {
 		_ = syscall.Kill(-r.cmd.Process.Pid, syscall.SIGTERM)
+	}
+	if m.db != nil {
+		_, _ = m.db.Exec(`DELETE FROM terminal_sessions WHERE id=? AND owner_id=?`, id, r.ownerID)
 	}
 	for _, c := range clients {
 		c.close(websocket.CloseNormalClosure, "Terminal disposed")
@@ -334,8 +423,10 @@ func (m *Manager) DisposeAll() {
 	m.closed = true
 	m.stopOnce.Do(func() { close(m.stop) })
 	ids := make([]string, 0, len(m.items))
-	for id := range m.items {
-		ids = append(ids, id)
+	for id, r := range m.items {
+		if r.cmd != nil {
+			ids = append(ids, id)
+		}
 	}
 	m.mu.Unlock()
 	records := make([]*record, 0, len(ids))
@@ -343,7 +434,7 @@ func (m *Manager) DisposeAll() {
 		m.mu.RLock()
 		r := m.items[id]
 		m.mu.RUnlock()
-		if r != nil {
+		if r != nil && r.cmd != nil {
 			records = append(records, r)
 		}
 		m.Dispose(id)
@@ -355,6 +446,15 @@ func (m *Manager) DisposeAll() {
 			_ = syscall.Kill(-r.cmd.Process.Pid, syscall.SIGKILL)
 			<-r.done
 		}
+		m.mu.Lock()
+		if r.Status == "running" {
+			code := -1
+			r.Status = "exited"
+			r.ExitCode = &code
+			r.UpdatedAt = time.Now().UTC()
+		}
+		m.mu.Unlock()
+		m.persistSnapshot(r)
 	}
 }
 func (m *Manager) readOutput(r *record) {
@@ -389,6 +489,7 @@ func (m *Manager) broadcast(r *record, data string) {
 		clients = append(clients, c)
 	}
 	m.mu.Unlock()
+	m.persist(r)
 	for _, c := range clients {
 		if err := c.write(map[string]any{"type": "output", "data": data}); err != nil {
 			m.detach(r.ID, c)
@@ -418,6 +519,7 @@ func (m *Manager) wait(r *record) {
 		clients = append(clients, c)
 	}
 	m.mu.Unlock()
+	m.persist(r)
 	if !closed {
 		m.broadcast(r, fmt.Sprintf("\r\n[process exited with code %d]\r\n", code))
 		for _, c := range clients {

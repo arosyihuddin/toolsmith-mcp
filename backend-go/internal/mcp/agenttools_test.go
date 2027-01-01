@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 )
 
 func TestAgentToolsSessionGlobAndProjectMemory(t *testing.T) {
@@ -147,7 +149,10 @@ func TestProjectMemoryWritesReplicaPendingBrainEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	registry, err := RegisterCoreTools(ToolConfig{Workspace: workspace, DB: store.DB()})
+	bus := events.New()
+	changes, cancel := bus.SubscribeBrain()
+	defer cancel()
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: workspace, DB: store.DB(), Bus: bus})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +165,14 @@ func TestProjectMemoryWritesReplicaPendingBrainEvent(t *testing.T) {
 	}
 	if _, err := registry.Call(context.Background(), "project_memory", map[string]any{"kind": "knowledge", "text": "Shared knowledge", "title": "Shared"}); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case change := <-changes:
+		if change.Project != project || change.Brain != "brain-test" || change.Source != "local" {
+			t.Fatalf("brain change=%+v", change)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("project memory did not publish Brain change")
 	}
 	var pending int
 	var brain string

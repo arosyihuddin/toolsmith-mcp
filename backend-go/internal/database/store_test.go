@@ -29,8 +29,8 @@ func TestFreshDatabaseMigratesDrizzleSchemaAndIndexesFTS(t *testing.T) {
 	if err := store.db.QueryRow("SELECT count(*) FROM __drizzle_migrations").Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 9 {
-		t.Fatalf("migration count = %d, want 9", migrations)
+	if migrations != 11 {
+		t.Fatalf("migration count = %d, want 11", migrations)
 	}
 	var journalMode string
 	if err := store.db.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil || strings.ToLower(journalMode) != "wal" {
@@ -43,10 +43,10 @@ func TestFreshDatabaseMigratesDrizzleSchemaAndIndexesFTS(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("second migration pass: %v", err)
 	}
-	if err := store.db.QueryRow("SELECT count(*) FROM __drizzle_migrations").Scan(&migrations); err != nil || migrations != 9 {
+	if err := store.db.QueryRow("SELECT count(*) FROM __drizzle_migrations").Scan(&migrations); err != nil || migrations != 11 {
 		t.Fatalf("migration count after second pass = %d, err=%v", migrations, err)
 	}
-	for _, table := range []string{"tool_configs", "projects", "brain_events", "brain_links", "brain_memory", "brain_peers", "project_search", "keyboard_shortcuts"} {
+	for _, table := range []string{"tool_configs", "projects", "brain_events", "brain_links", "brain_memory", "brain_peers", "project_search", "keyboard_shortcuts", "toolsmith_admin_sessions", "terminal_sessions"} {
 		var found string
 		if err := store.db.QueryRow("SELECT name FROM sqlite_master WHERE name=?", table).Scan(&found); err != nil {
 			t.Fatalf("table %s missing: %v", table, err)
@@ -153,7 +153,7 @@ func TestMigrateUpgradesExistingDrizzleDatabaseAndPreservesRows(t *testing.T) {
 		t.Fatalf("existing handoff pinned = %d, err=%v", pinned, err)
 	}
 	var migrationCount int
-	if err := db.QueryRow("SELECT count(*) FROM __drizzle_migrations").Scan(&migrationCount); err != nil || migrationCount != 9 {
+	if err := db.QueryRow("SELECT count(*) FROM __drizzle_migrations").Scan(&migrationCount); err != nil || migrationCount != 11 {
 		t.Fatalf("migration journal count = %d, err=%v", migrationCount, err)
 	}
 	if err := legacy.IntegrityCheck(ctx); err != nil {
@@ -319,5 +319,43 @@ func TestOpenDataDirCreatesPrivateDirectory(t *testing.T) {
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("database directory permissions = %o, expected private", info.Mode().Perm())
+	}
+}
+
+func TestMigrationPreservesTypeScriptAdminSessionTableShape(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "typescript-admin.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE toolsmith_admin_sessions(token_hash text PRIMARY KEY NOT NULL, expires_at integer NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	store, err := OpenPath(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.DB().Exec(`INSERT INTO toolsmith_admin_sessions(token_hash,expires_at) VALUES('compat-hash',?)`, time.Now().Unix()+60); err != nil {
+		t.Fatalf("TypeScript-compatible session schema: %v", err)
+	}
+	columns := map[string]bool{}
+	rows, err := store.DB().Query("PRAGMA table_info(toolsmith_admin_sessions)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var def any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &def, &pk); err != nil {
+			t.Fatal(err)
+		}
+		columns[name] = true
+	}
+	rows.Close()
+	if !columns["token_hash"] || !columns["expires_at"] || columns["username"] || columns["created_at"] {
+		t.Fatalf("admin session schema diverged from TypeScript: %#v", columns)
 	}
 }

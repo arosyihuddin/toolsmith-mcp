@@ -21,6 +21,8 @@ import (
 	pty "github.com/aymanbagabas/go-pty"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 )
 
 const maxOutput = 256 * 1024
@@ -80,7 +82,7 @@ type Manager struct {
 }
 
 func NewManager(token string) *Manager { return NewManagerWithDB(token, nil) }
-func NewManagerWithDB(token string, db *sql.DB) *Manager {
+func NewManagerWithDB(token string, db *sql.DB, buses ...*events.Bus) *Manager {
 	root := strings.TrimSpace(os.Getenv("TOOLSMITH_TERMINAL_ROOT"))
 	if root == "" {
 		root, _ = os.UserHomeDir()
@@ -594,3 +596,5 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+func (m *Manager) DisposeByProcessID(processID string) bool { return false }

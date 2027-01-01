@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -319,7 +318,8 @@ func stopDetachedPIDAt(root, path string, self, pid int, managed map[int]bool) m
 	if !stillPresent || current.startTicks != p.startTicks || current.Managed {
 		return map[string]any{"ok": false, "reason": "not_found"}
 	}
-	if e := syscall.Kill(pid, syscall.SIGTERM); e != nil {
+	proc, _ := os.FindProcess(pid)
+	if e := proc.Signal(os.Interrupt); e != nil {
 		return map[string]any{"ok": false, "reason": "not_found"}
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -329,7 +329,7 @@ func stopDetachedPIDAt(root, path string, self, pid int, managed map[int]bool) m
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = proc.Kill()
 	return map[string]any{"ok": true, "forced": true}
 }
 func stopDetachedScope(scope string, managed map[int]bool) map[string]any {

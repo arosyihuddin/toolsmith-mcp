@@ -6,7 +6,7 @@ set -Eeuo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${1:?usage: package-go-release.sh <version> <commit>}"
 COMMIT="${2:?usage: package-go-release.sh <version> <commit>}"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release version: $VERSION" >&2; exit 2; }
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]+)?$ ]] || { echo "Invalid release version: $VERSION" >&2; exit 2; }
 [[ "$COMMIT" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo "Invalid commit: $COMMIT" >&2; exit 2; }
 PKG_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
 [[ "$VERSION" == "$PKG_VERSION" ]] || { echo "Release version $VERSION does not match VERSION file $PKG_VERSION" >&2; exit 1; }

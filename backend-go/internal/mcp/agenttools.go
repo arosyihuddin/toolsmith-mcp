@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -35,9 +36,9 @@ func agentToolDefinitions() []Tool {
 		newTool("context_notes", "Read or replace notes scoped to the current MCP session.", map[string]ToolField{"action": {Type: "string", Required: true, Enum: []string{"read", "replace", "append"}}, "text": {Type: "string"}}),
 		newTool("todo", "Manage a persistent task list scoped to the current MCP session.", map[string]ToolField{"action": {Type: "string", Required: true, Enum: []string{"list", "add", "update", "remove", "clear"}}, "id": {Type: "string"}, "title": {Type: "string"}, "status": {Type: "string", Enum: []string{"pending", "in_progress", "completed"}}}),
 		newTool("wait", "Wait for a bounded duration; managed background-job polling is not supported.", map[string]ToolField{"duration_ms": {Type: "integer", Minimum: intPtr(0), Maximum: intPtr(30000), Default: 1000}, "process_id": {Type: "integer", Minimum: intPtr(1)}}),
-		newTool("ast_grep", "Search source code using ast-grep structural patterns. Requires ast-grep or sg on PATH.", map[string]ToolField{"pattern": {Type: "string", Required: true, MinLength: intPtr(1)}, "path": {Type: "string"}, "language": {Type: "string"}, "max_results": {Type: "integer", Minimum: intPtr(1), Maximum: intPtr(500), Default: 100}}),
-		newTool("ast_edit", "Apply ast-grep structural rewrites to workspace files; dry_run defaults to true.", map[string]ToolField{"pattern": {Type: "string", Required: true, MinLength: intPtr(1)}, "rewrite": {Type: "string", Required: true, MinLength: intPtr(1)}, "path": {Type: "string"}, "language": {Type: "string"}, "dry_run": {Type: "boolean", Default: true}}),
-		newTool("github", "Use GitHub CLI for repository, issue, pull request, search and workflow operations.", map[string]ToolField{"operation": {Type: "string", Required: true, Enum: []string{"repo_view", "issue_list", "pr_list", "pr_view", "pr_diff", "search_repos", "search_issues", "search_prs", "search_code", "workflow_runs", "auth_status"}}, "repo": {Type: "string"}, "query": {Type: "string"}, "number": {Type: "integer", Minimum: intPtr(1)}, "limit": {Type: "integer", Minimum: intPtr(1), Maximum: intPtr(50), Default: 10}}),
+		newTool("ast_grep", "Search source code using the bundled ast-grep structural engine.", map[string]ToolField{"pattern": {Type: "string", Required: true, MinLength: intPtr(1)}, "path": {Type: "string"}, "language": {Type: "string"}, "max_results": {Type: "integer", Minimum: intPtr(1), Maximum: intPtr(500), Default: 100}}),
+		newTool("ast_edit", "Apply bundled ast-grep structural rewrites to workspace files; dry_run defaults to true.", map[string]ToolField{"pattern": {Type: "string", Required: true, MinLength: intPtr(1)}, "rewrite": {Type: "string", Required: true, MinLength: intPtr(1)}, "path": {Type: "string"}, "language": {Type: "string"}, "dry_run": {Type: "boolean", Default: true}}),
+		newTool("github", "Use the bundled GitHub CLI for repository, issue, pull request, search and workflow operations. Run auth_status, then gh auth login once if needed.", map[string]ToolField{"operation": {Type: "string", Required: true, Enum: []string{"repo_view", "issue_list", "pr_list", "pr_view", "pr_diff", "search_repos", "search_issues", "search_prs", "search_code", "workflow_runs", "auth_status"}}, "repo": {Type: "string"}, "query": {Type: "string"}, "number": {Type: "integer", Minimum: intPtr(1)}, "limit": {Type: "integer", Minimum: intPtr(1), Maximum: intPtr(50), Default: 10}}),
 		newTool("tunnel_list", "List Cloudflare Quick Tunnels managed by Toolsmith.", map[string]ToolField{}),
 		newTool("tunnel_start", "Start a Cloudflare Quick Tunnel to a loopback HTTP(S) service.", map[string]ToolField{"target": {Type: "string", Required: true, MinLength: intPtr(1), MaxLength: intPtr(2048)}}),
 		newTool("tunnel_stop", "Stop a managed Cloudflare Quick Tunnel by ID.", map[string]ToolField{"id": {Type: "string", Required: true, MinLength: intPtr(1)}}),
@@ -335,6 +336,34 @@ func globTool(ctx context.Context, c ToolConfig, a map[string]any) (any, error) 
 
 var errStopWalk = errors.New("stop walk")
 
+func bunRuntimePath() (string, error) {
+	if configured := strings.TrimSpace(os.Getenv("TOOLSMITH_BUN_PATH")); configured != "" {
+		if info, err := os.Stat(configured); err == nil && info.Mode().IsRegular() {
+			return configured, nil
+		}
+		return "", fmt.Errorf("configured Bun runtime is unavailable")
+	}
+	if runtime.GOOS != "android" {
+		executable, err := os.Executable()
+		if err == nil {
+			name := "bun"
+			if runtime.GOOS == "windows" {
+				name += ".exe"
+			}
+			candidate := filepath.Join(filepath.Dir(executable), name)
+			if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() {
+				return candidate, nil
+			}
+		}
+	}
+	// Termux owns Bun on Android; other platforms use this only for local
+	// development, while packaged installs always ship a sibling Bun binary.
+	if path, err := exec.LookPath("bun"); err == nil {
+		return path, nil
+	}
+	return "", fmt.Errorf("Bun runtime is unavailable; install the Toolsmith release runtime")
+}
+
 func evalTool(ctx context.Context, c ToolConfig, a map[string]any) (any, error) {
 	code, _ := a["code"].(string)
 	lang, _ := a["language"].(string)
@@ -351,7 +380,11 @@ func evalTool(ctx context.Context, c ToolConfig, a map[string]any) (any, error) 
 	if lang == "python" {
 		cmd = exec.CommandContext(runCtx, "python3", "-c", code)
 	} else {
-		cmd = exec.CommandContext(runCtx, "node", "-e", code)
+		runtimePath, err := bunRuntimePath()
+		if err != nil {
+			return nil, err
+		}
+		cmd = exec.CommandContext(runCtx, runtimePath, "-e", code)
 	}
 	cmd.Dir = c.Workspace
 	out, stderr := &cappedBuffer{limit: 1_000_000}, &cappedBuffer{limit: 20_000}
@@ -481,14 +514,32 @@ func sessionTool(ctx context.Context, c ToolConfig, name string, a map[string]an
 
 var astLanguageByExtension = map[string]string{".ts": "ts", ".tsx": "tsx", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".py": "python", ".rs": "rust", ".go": "go", ".java": "java", ".kt": "kotlin", ".kts": "kotlin", ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".cs": "csharp", ".css": "css", ".scss": "scss", ".html": "html", ".htm": "html", ".json": "json", ".yaml": "yaml", ".yml": "yaml", ".sh": "bash", ".bash": "bash", ".rb": "ruby", ".php": "php", ".swift": "swift", ".scala": "scala", ".lua": "lua", ".dart": "dart", ".ex": "elixir", ".exs": "elixir", ".md": "markdown", ".toml": "toml", ".vue": "html", ".svelte": "html", ".xml": "xml", ".sql": "sql", ".proto": "proto", ".hcl": "hcl", ".tf": "hcl", ".graphql": "graphql", ".gql": "graphql", ".mts": "ts", ".cts": "ts"}
 
-func runAstGrep(ctx context.Context, source []byte, args []string) ([]any, string, error) {
-	binary, err := exec.LookPath("ast-grep")
-	if err != nil {
-		binary, err = exec.LookPath("sg")
+func resolveToolBinary(c ToolConfig, name string) (string, error) {
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+		name += ".exe"
 	}
-	if err != nil {
-		return nil, "", fmt.Errorf("ast-grep unavailable: install ast-grep or sg")
+	candidates := []string{}
+	if c.BinaryDir != "" {
+		candidates = append(candidates, filepath.Join(c.BinaryDir, name))
 	}
+	if dir := strings.TrimSpace(os.Getenv("TOOLSMITH_BIN_DIR")); dir != "" {
+		candidates = append(candidates, filepath.Join(dir, name))
+	}
+	if executable, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(executable), name))
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0o111 != 0) {
+			return candidate, nil
+		}
+	}
+	if path, err := exec.LookPath(name); err == nil {
+		return path, nil
+	}
+	return "", fmt.Errorf("%s binary is unavailable; reinstall Toolsmith or set TOOLSMITH_BIN_DIR", name)
+}
+
+func runAstGrep(ctx context.Context, binary string, source []byte, args []string) ([]any, string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, binary, args...)
@@ -524,6 +575,13 @@ func runAstGrep(ctx context.Context, source []byte, args []string) ([]any, strin
 	return matches, stderr.String(), nil
 }
 func astTool(ctx context.Context, c ToolConfig, name string, a map[string]any) (any, error) {
+	binary, err := resolveToolBinary(c, "ast-grep")
+	if err != nil && runtime.GOOS == "android" {
+		return nil, fmt.Errorf("ast-grep is not currently published in the official Termux main repository; install the Termux ast-grep package when it becomes available")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ast-grep runtime unavailable: %w", err)
+	}
 	path, _ := a["path"].(string)
 	root, err := safeWorkspacePath(c, path)
 	if err != nil {
@@ -569,7 +627,7 @@ func astTool(ctx context.Context, c ToolConfig, name string, a map[string]any) (
 			rewrite, _ := a["rewrite"].(string)
 			args = append(args, "--rewrite", rewrite)
 		}
-		found, stderr, err := runAstGrep(ctx, source, args)
+		found, stderr, err := runAstGrep(ctx, binary, source, args)
 		if err != nil {
 			return nil, err
 		}
@@ -666,6 +724,10 @@ func astTool(ctx context.Context, c ToolConfig, name string, a map[string]any) (
 	return map[string]any{"dry_run": dry, "output": output, "stderr": stderr, "note": note}, nil
 }
 func githubTool(ctx context.Context, c ToolConfig, a map[string]any) (any, error) {
+	gh, err := resolveToolBinary(c, "gh")
+	if err != nil {
+		return nil, fmt.Errorf("GitHub CLI is unavailable: reinstall Toolsmith to restore its bundled gh runtime")
+	}
 	operation, _ := a["operation"].(string)
 	repo, _ := a["repo"].(string)
 	query, _ := a["query"].(string)
@@ -719,16 +781,34 @@ func githubTool(ctx context.Context, c ToolConfig, a map[string]any) (any, error
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, "gh", args...)
+	cmd := exec.CommandContext(runCtx, gh, args...)
 	cmd.Dir = c.Workspace
 	out, errOut := &cappedBuffer{limit: 100000}, &cappedBuffer{limit: 4000}
 	cmd.Stdout = out
 	cmd.Stderr = errOut
-	if err := cmd.Run(); err != nil {
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("GitHub CLI timed out after 20 seconds")
+	runErr := cmd.Run()
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("GitHub CLI timed out after 20 seconds")
+	}
+	if operation == "auth_status" {
+		if runErr != nil {
+			detail := strings.TrimSpace(errOut.String() + " " + out.String())
+			lower := strings.ToLower(detail)
+			if !strings.Contains(lower, "not logged") && !strings.Contains(lower, "not authenticated") && !strings.Contains(lower, "no authentication") {
+				return nil, fmt.Errorf("GitHub authentication status check failed: %s", truncate(detail, 2000))
+			}
+			loginCommand := fmt.Sprintf("%q auth login", gh)
+			return map[string]any{"operation": operation, "authenticated": false, "login_required": true, "login_command": loginCommand, "message": fmt.Sprintf("GitHub CLI is installed but no authenticated GitHub account is available. Run `%s` once in your terminal; Toolsmith will reuse the saved gh credentials.", loginCommand), "detail": truncate(detail, 2000)}, nil
 		}
-		return nil, fmt.Errorf("GitHub CLI failed: %s", truncate(errOut.String(), 4000))
+		return map[string]any{"operation": operation, "authenticated": true, "login_required": false, "output": out.String(), "stderr": errOut.String()}, nil
+	}
+	if runErr != nil {
+		detail := strings.TrimSpace(errOut.String() + " " + out.String())
+		lower := strings.ToLower(detail)
+		if strings.Contains(lower, "not logged") || strings.Contains(lower, "authentication token") || strings.Contains(lower, "gh auth login") || strings.Contains(lower, "authentication required") {
+			return nil, fmt.Errorf("GitHub authentication is required. Run %q auth login once in your terminal; Toolsmith reuses the saved credentials. Details: %s", gh, truncate(detail, 2000))
+		}
+		return nil, fmt.Errorf("GitHub CLI failed: %s", truncate(detail, 4000))
 	}
 	return map[string]any{"operation": operation, "output": out.String(), "stderr": errOut.String()}, nil
 }

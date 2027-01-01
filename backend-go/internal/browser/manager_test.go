@@ -183,3 +183,83 @@ func TestOAuthAccessTokenUsesSameHashScopeExpiryAndResource(t *testing.T) {
 		t.Fatal("valid OAuth extension token was rejected")
 	}
 }
+
+func TestExtensionOAuthHandshakeUsesLocalDevResource(t *testing.T) {
+	ctx := context.Background()
+	store, err := database.OpenPath(ctx, t.TempDir()+"/oauth-local-dev.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Dev config may retain the remote public URL. A direct loopback
+	// extension connection must still validate against its local MCP URL,
+	// exactly as the TypeScript public-origin resolver does.
+	t.Setenv("MCP_PUBLIC_URL", "https://toolsmith.example")
+	t.Setenv("MCP_HTTP_PATH", "/mcp")
+	token := "extension-oauth-access-token"
+	hash := sha256.Sum256([]byte(token))
+	_, err = store.DB().ExecContext(ctx, "INSERT INTO oauth_tokens(token_hash,client_id,token_type,scopes,resource,expires_at,created_at) VALUES(?,?,'access',?,?,?,?)", hex.EncodeToString(hash[:]), "extension-client", `["mcp:tools"]`, "http://127.0.0.1:48766/mcp", time.Now().Unix()+300, time.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manager := NewManager("", store.DB())
+	manager.SetTimeouts(time.Second, time.Second)
+	socket := &fakeSocket{}
+	request := httptest.NewRequest("GET", "http://127.0.0.1:48766/browser/ws", nil)
+	request.RemoteAddr = "127.0.0.1:53124"
+	auth(t, manager, socket, request, "browser_extension_test", token)
+
+	messages := socket.messages()
+	if socket.isClosed() || len(messages) != 1 || messages[0]["type"] != "auth_ok" {
+		t.Fatalf("extension OAuth handshake failed: closed=%v messages=%v", socket.isClosed(), messages)
+	}
+	clients := manager.ListClients()
+	if len(clients) != 1 || clients[0].ClientID != "browser_extension_test" {
+		t.Fatalf("extension was not registered after auth: %+v", clients)
+	}
+	manager.HandleClose(socket)
+}
+
+func TestExtensionOAuthHandshakeRejectsInvalidScopeResourceAndExpiry(t *testing.T) {
+	ctx := context.Background()
+	store, err := database.OpenPath(ctx, t.TempDir()+"/oauth-reject.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	t.Setenv("MCP_PUBLIC_URL", "https://toolsmith.example")
+	t.Setenv("MCP_HTTP_PATH", "/mcp")
+
+	insert := func(token, scopes, resource string, expiry int64) {
+		t.Helper()
+		hash := sha256.Sum256([]byte(token))
+		_, insertErr := store.DB().ExecContext(ctx, "INSERT INTO oauth_tokens(token_hash,client_id,token_type,scopes,resource,expires_at,created_at) VALUES(?,?,'access',?,?,?,?)", hex.EncodeToString(hash[:]), "extension-client", scopes, resource, expiry, time.Now().Unix())
+		if insertErr != nil {
+			t.Fatal(insertErr)
+		}
+	}
+	now := time.Now().Unix()
+	insert("wrong-scope-extension", `["profile"]`, "http://127.0.0.1:48766/mcp", now+300)
+	insert("wrong-resource-extension", `["mcp:tools"]`, "http://127.0.0.1:48767/mcp", now+300)
+	insert("expired-extension", `["mcp:tools"]`, "http://127.0.0.1:48766/mcp", now-1)
+
+	for _, token := range []string{"wrong-scope-extension", "wrong-resource-extension", "expired-extension"} {
+		t.Run(token, func(t *testing.T) {
+			manager := NewManager("", store.DB())
+			manager.SetTimeouts(time.Second, time.Second)
+			socket := &fakeSocket{}
+			request := httptest.NewRequest("GET", "http://127.0.0.1:48766/browser/ws", nil)
+			request.RemoteAddr = "127.0.0.1:53124"
+			auth(t, manager, socket, request, "browser_extension_test", token)
+			messages := socket.messages()
+			if !socket.isClosed() || len(messages) != 1 || messages[0]["type"] != "auth_error" {
+				t.Fatalf("invalid OAuth credential was not rejected: closed=%v messages=%v", socket.isClosed(), messages)
+			}
+			if len(manager.ListClients()) != 0 {
+				t.Fatal("invalid OAuth client was registered")
+			}
+		})
+	}
+}

@@ -89,7 +89,9 @@ make build-migration
 git diff --check
 ```
 
-The UI package manifest and Bun lockfile exist only to build the SvelteKit static
-SPA. The Go backend, tests, CLI and release runtime do not depend on Bun or
-TypeScript. Known protocol and feature parity limitations are documented in
+The UI package manifest and Bun lockfile build the SvelteKit static SPA. The
+Go backend remains the server runtime; the `eval` tool launches a bundled Bun
+runtime for JavaScript execution. Release installers place Bun beside the Go
+binary, while Android uses the Termux Bun package. Known protocol and feature
+parity limitations are documented in
 `docs/go-migration.md`.

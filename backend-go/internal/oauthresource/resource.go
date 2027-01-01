@@ -18,6 +18,18 @@ func Resolve(r *http.Request, publicURL, path string) string {
 		path = "/mcp"
 	}
 	publicURL = strings.TrimSpace(publicURL)
+
+	// Match the TypeScript resolver for direct local development: a real
+	// loopback peer connecting to a loopback Host uses that exact local
+	// origin even when oauth.public_url is configured for remote access.
+	// Requiring a loopback TCP peer prevents a remote caller from spoofing
+	// a loopback Host header to bypass the configured public origin.
+	if r != nil && r.TLS == nil && trustedProxy(r) && isLoopbackHost(r.Host) &&
+		strings.TrimSpace(r.Header.Get("X-Forwarded-Host")) == "" &&
+		strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")) == "" {
+		return "http://" + strings.TrimSpace(r.Host) + path
+	}
+
 	if publicURL != "" {
 		parsed, err := url.Parse(publicURL)
 		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {

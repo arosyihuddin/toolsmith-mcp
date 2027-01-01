@@ -370,6 +370,14 @@ func TestInstallBundleCreatesUserServiceAndLauncher(t *testing.T) {
 	if err := extractArchive(archivePath, bundle); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(bundle, "bun"), []byte("bundled-bun-runtime"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ast-grep", "gh"} {
+		if err := os.WriteFile(filepath.Join(bundle, name), []byte("bundled-"+name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	home := t.TempDir()
 	t.Setenv("SHELL", "/bin/bash")
 	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, SystemdRoot: filepath.Join(home, "systemd-running"), GOOS: "linux", GOARCH: "amd64", Systemctl: filepath.Join(home, "systemctl")})
@@ -389,12 +397,28 @@ func TestInstallBundleCreatesUserServiceAndLauncher(t *testing.T) {
 	if string(binary) != "fresh-binary" {
 		t.Fatalf("binary=%q", binary)
 	}
+	bun, err := os.ReadFile(filepath.Join(app.binDir(), "bun"))
+	if err != nil || string(bun) != "bundled-bun-runtime" {
+		t.Fatalf("bundled Bun=%q err=%v", bun, err)
+	}
+	for _, name := range []string{"ast-grep", "gh"} {
+		got, err := os.ReadFile(filepath.Join(app.binDir(), name))
+		if err != nil || string(got) != "bundled-"+name {
+			t.Fatalf("bundled %s=%q err=%v", name, got, err)
+		}
+	}
 	if _, err := os.Stat(app.unitPath()); err != nil {
 		t.Fatal(err)
 	}
 	pathConfig, err := os.ReadFile(filepath.Join(home, ".bashrc"))
 	if err != nil || !strings.Contains(string(pathConfig), "$HOME/.local/bin") {
 		t.Fatalf("PATH config=%q err=%v", pathConfig, err)
+	}
+	for _, name := range []string{"ast-grep", "gh"} {
+		link := filepath.Join(home, ".local", "bin", name)
+		if target, err := os.Readlink(link); err != nil || target != filepath.Join(app.binDir(), name) {
+			t.Fatalf("%s PATH link=%q err=%v", name, target, err)
+		}
 	}
 	link := filepath.Join(home, ".local", "bin", "toolsmith")
 	if target, err := os.Readlink(link); err != nil || target != filepath.Join(app.binDir(), "toolsmith") {
@@ -406,5 +430,41 @@ func TestInstallBundleCreatesUserServiceAndLauncher(t *testing.T) {
 	}
 	if !strings.Contains(string(config), "api_token:") {
 		t.Fatalf("config missing api token: %s", config)
+	}
+}
+
+func TestEnsureTermuxBunInstallsPackageWhenMissing(t *testing.T) {
+	dir := t.TempDir()
+	bunPath := filepath.Join(dir, "bun")
+	pkgPath := filepath.Join(dir, "pkg")
+	pkgScript := "#!/bin/sh\n/bin/ln -sf /bin/true '" + bunPath + "'\n"
+	if err := os.WriteFile(pkgPath, []byte(pkgScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if err := ensureTermuxBun(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bunPath); err != nil {
+		t.Fatalf("Termux Bun package was not installed: %v", err)
+	}
+}
+
+func TestEnsureTermuxPackageInstallsAndVerifies(t *testing.T) {
+	dir := t.TempDir()
+	pkgPath := filepath.Join(dir, "pkg")
+	binaryPath := filepath.Join(dir, "gh")
+	script := `#!/bin/sh
+if [ "$1" = install ]; then /bin/ln -sf /bin/true "` + binaryPath + `"; fi
+`
+	if err := os.WriteFile(pkgPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if err := ensureTermuxPackage("gh"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(binaryPath); err != nil {
+		t.Fatalf("Termux gh package was not installed: %v", err)
 	}
 }

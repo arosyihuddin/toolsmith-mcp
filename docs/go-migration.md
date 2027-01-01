@@ -3,7 +3,11 @@
 Status: **Go is the only backend implementation in this branch.** The retired
 Bun/TypeScript server source, CLI, tests and backend dependencies have been
 removed. `src/ui/` remains as the internal SvelteKit SPA and is built separately
-to `dist/ui/`; Bun is a UI build-time dependency only, never a server runtime.
+to `dist/ui/`. The Go server is the only backend runtime; the `eval` tool uses
+a bundled Bun child process for JavaScript (never Node). Release archives bundle
+Bun 1.4.0, ast-grep 0.51.4, and GitHub CLI 2.108.0 for Linux, Windows and
+macOS; Android installs Bun and `gh` from Termux packages. ast-grep is attempted
+through Termux package repositories and is unavailable if no package is offered.
 
 The Go backend registers 72 native tools and includes the MCP HTTP handler,
 control-plane, terminal PTY, Server Mode and Go CLI/release packaging. This does
@@ -16,8 +20,8 @@ must not be modified as part of local migration validation.
 - Backend Go: `backend-go/` (`cmd/toolsmith` and `internal/*`).
 - Internal UI: `src/ui/`, built by Vite + SvelteKit `adapter-static` to
   `dist/ui/`, with fallback `200.html`.
-- Runtime binary: `dist/toolsmith-go`; it serves the static UI and does not
-  execute Bun or TypeScript.
+- Runtime binary: `dist/toolsmith-go`; it serves the static UI and delegates
+  JavaScript `eval` to the adjacent Bun runtime shipped in release archives.
 - `package.json` and `bun.lock` contain only the dependencies and scripts needed
   to build/check the internal UI. They are not backend package manifests.
 
@@ -244,7 +248,7 @@ Project tools memakai tabel `projects`, `project_notes`, `project_todos`, `proje
 
 ### Fase 4 — CLI, release, instalasi, dan cutover
 
-**Tujuan:** menyediakan binary Go yang dapat dipasang dan diperbarui secara aman tanpa runtime Bun.
+**Tujuan:** menyediakan backend Go yang dapat dipasang dan diperbarui secara aman, dengan Bun terbundel khusus untuk JavaScript `eval` (tanpa Node).
 
 Checklist implementasi:
 
@@ -254,7 +258,8 @@ Checklist implementasi:
 - [x] Update mempertahankan config/data, menyimpan binary/UI/release metadata sebelumnya, mengganti binary secara atomic, dan menyediakan `toolsmith rollback`.
 - [x] Installer Linux membuat `~/.toolsmith/{app,bin,config,data}`, symlink `~/.local/bin/toolsmith`, dan systemd user unit `toolsmith.service`; Windows membuat launcher `.cmd` dan macOS membuat symlink user-bin. Windows/macOS install/update/rollback/uninstall tidak memerlukan systemd dan tidak mendaftarkan background service.
 - [x] Go config loader membaca YAML yang kompatibel dengan field konfigurasi utama dan mempertahankan prioritas environment variable di atas file.
-- [x] Release packaging cross-compile `linux/amd64`, `linux/arm64`, `android/arm64`, `windows/amd64`, `darwin/arm64`, dan `darwin/amd64`; tiap archive berisi binary native (Windows `.exe`), static UI, release metadata, license/notice. GitHub workflow menyertakan ydotool bundle hanya pada dua archive Linux.
+- [x] Release packaging cross-compile `linux/amd64`, `linux/arm64`, `android/arm64`, `windows/amd64`, `darwin/arm64`, dan `darwin/amd64`; tiap archive berisi binary native (Windows `.exe`), static UI, release metadata, license/notice. Bun 1.4.0, ast-grep 0.51.4, dan GitHub CLI 2.108.0 ikut dibundel pada Linux/Windows/macOS; Android memakai paket Bun dan gh Termux yang dipasang otomatis. ast-grep dicoba melalui `pkg install ast-grep`, tetapi paket tersebut belum ada pada indeks Termux main yang diverifikasi saat ini. GitHub workflow menyertakan ydotool bundle hanya pada dua archive Linux.
+- [x] Bundle ast-grep 0.51.4 and GitHub CLI 2.108.0 in desktop release archives; installer copies them to the Toolsmith bin directory and exposes `ast-grep`/`gh` on user PATH. GitHub auth is one-time via `gh auth login`, with explicit unauthenticated `auth_status` response. Termux installs `gh` from `pkg`; ast-grep is best-effort because the package is absent from the verified Termux main index.
 - [x] GitHub Actions release workflow meng-cross-compile enam target dan mengunggah archive plus satu `SHA256SUMS`; workflow hanya berjalan saat tag `v*` dipush. Pekerjaan lokal fase ini tidak membuat tag atau publish release.
 - [x] Unit tests untuk checksum valid/mismatch, path traversal, update terhadap fake local release, preservasi config/data, backup UI/binary, rollback, dan YAML config.
 - [ ] Uji clean install dan update pada host Linux/systemd nyata serta Android runtime. Cross-compile Android bukan klaim bahwa systemd installer mendukung Android.
@@ -330,8 +335,12 @@ bergantung pada server yang dikonfigurasi dan aktif.
 - `go vet ./...`: PASS.
 - `go test ./...`: PASS.
 - `make build-go`: PASS.
-- `make build-ui`: UI-only Bun/Vite/SvelteKit build; Bun is not used by the
-  backend or production runtime.
+- `make build-ui`: Bun/Vite/SvelteKit static UI build.
+- Release runtimes: Bun 1.4.0, ast-grep 0.51.4, and GitHub CLI 2.108.0 are
+  bundled beside Toolsmith for Linux/Windows/macOS. Android resolves Bun and gh
+  from Termux packages; ast-grep depends on a Termux package being available.
+  GitHub users authenticate once with `gh auth login`; Toolsmith reuses gh's
+  saved credentials and `auth_status` reports when login is required.
 - The previous TypeScript regression suite was run during the migration before
   its retired source and tests were removed. Its historical result is not a
   current validation gate for this Go-only branch.

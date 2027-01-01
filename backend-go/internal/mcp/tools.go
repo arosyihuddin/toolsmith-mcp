@@ -25,6 +25,7 @@ import (
 
 type ToolConfig struct {
 	Workspace string
+	BinaryDir string
 	DB        *sql.DB
 	Policy    *controlplane.Manager
 	Browser   *browserclient.Manager

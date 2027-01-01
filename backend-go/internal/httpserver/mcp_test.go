@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -299,6 +302,280 @@ func TestMCPRouteRejectsOAuthWithWrongScopeResourceOrExpiry(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("token %q status=%d, want 401", token, rec.Code)
+		}
+	}
+}
+
+func TestRealExtensionWebSocketOAuthHandshakeOnLocalDevServer(t *testing.T) {
+	store, err := database.OpenPath(context.Background(), filepath.Join(t.TempDir(), "extension-ws.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	t.Setenv("TOOLSMITH_API_TOKEN", "")
+	t.Setenv("MCP_PUBLIC_URL", "https://toolsmith.example")
+	t.Setenv("MCP_HTTP_PATH", "/mcp")
+
+	handler := NewHandlerWithStore(t.TempDir(), store, events.New())
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	defer handler.Close()
+	resource := server.URL + "/mcp"
+	token := "real-extension-oauth-token"
+	hash := sha256.Sum256([]byte(token))
+	_, err = store.DB().ExecContext(context.Background(), `INSERT INTO oauth_tokens(token_hash,client_id,token_type,scopes,resource,expires_at,created_at) VALUES(?,?,'access',?,?,?,?)`, hex.EncodeToString(hash[:]), "extension-client", `["mcp:tools"]`, resource, time.Now().Unix()+300, time.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/browser/ws"
+	conn, response, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		if response != nil {
+			t.Fatalf("extension WebSocket upgrade failed: status=%d", response.StatusCode)
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	// Exact first-message shape sent by browser-control.js in the
+	// installed Toolsmith extension.
+	if err := conn.WriteJSON(map[string]any{
+		"type": "auth", "token": token, "clientId": "browser_extension_e2e",
+		"label": "Chrome di Linux", "version": "0.4.2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var auth map[string]any
+	if err := conn.ReadJSON(&auth); err != nil {
+		t.Fatal(err)
+	}
+	if auth["type"] != "auth_ok" {
+		t.Fatalf("extension OAuth auth response=%v", auth)
+	}
+	if err := conn.WriteJSON(map[string]any{"type": "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	var pong map[string]any
+	if err := conn.ReadJSON(&pong); err != nil {
+		t.Fatal(err)
+	}
+	if pong["type"] != "pong" {
+		t.Fatalf("extension keepalive response=%v", pong)
+	}
+	if clients := handler.browser.ListClients(); len(clients) != 1 || clients[0].ClientID != "browser_extension_e2e" || clients[0].Label != "Chrome di Linux" {
+		t.Fatalf("extension was not registered: %+v", clients)
+	}
+}
+
+func TestExtensionOAuthDiscoveryRegistrationAndWebSocketHandshake(t *testing.T) {
+	store, err := database.OpenPath(context.Background(), filepath.Join(t.TempDir(), "extension-oauth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	t.Setenv("TOOLSMITH_API_TOKEN", "")
+	t.Setenv("MCP_PUBLIC_URL", "")
+	t.Setenv("MCP_HTTP_PATH", "/mcp")
+	t.Setenv("TOOLSMITH_OAUTH_USERNAME", "extension-admin")
+	t.Setenv("TOOLSMITH_OAUTH_PASSWORD", "extension-test-password")
+	uiDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(uiDir, "index.html"), []byte("<!doctype html><html><head></head><body>Toolsmith UI</body></html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHandlerWithStore(uiDir, store, events.New())
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	defer handler.Close()
+	client := server.Client()
+
+	// Exact discovery request made by background.js discoverServer().
+	discoveryResponse, err := client.Get(server.URL + "/.well-known/oauth-authorization-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var discovery map[string]any
+	if discoveryResponse.Header.Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Fatalf("discovery content type=%q", discoveryResponse.Header.Get("Content-Type"))
+	}
+	if err := json.NewDecoder(discoveryResponse.Body).Decode(&discovery); err != nil {
+		discoveryResponse.Body.Close()
+		t.Fatalf("discovery is not JSON: %v", err)
+	}
+	discoveryResponse.Body.Close()
+	if discovery["registration_endpoint"] != server.URL+"/oauth/register" || discovery["authorization_endpoint"] != server.URL+"/oauth/authorize" || discovery["token_endpoint"] != server.URL+"/oauth/token" || discovery["revocation_endpoint"] != server.URL+"/oauth/revoke" {
+		t.Fatalf("discovery endpoints=%v", discovery)
+	}
+	protectedResponse, err := client.Get(server.URL + "/.well-known/oauth-protected-resource")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var protected map[string]any
+	if err := json.NewDecoder(protectedResponse.Body).Decode(&protected); err != nil {
+		protectedResponse.Body.Close()
+		t.Fatalf("protected-resource discovery is not JSON: %v", err)
+	}
+	protectedResponse.Body.Close()
+	if protected["resource"] != server.URL+"/mcp" {
+		t.Fatalf("protected-resource metadata=%v", protected)
+	}
+
+	// Exact dynamic client registration body sent by the extension.
+	redirectURI := "https://extension.chromiumapp.org/oauth"
+	registrationBody := `{"client_name":"Toolsmith Extension","redirect_uris":["` + redirectURI + `"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none","scope":"mcp:tools"}`
+	registrationResponse, err := client.Post(server.URL+"/oauth/register", "application/json", strings.NewReader(registrationBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registration struct {
+		ClientID  string   `json:"client_id"`
+		Grants    []string `json:"grant_types"`
+		Redirects []string `json:"redirect_uris"`
+	}
+	if registrationResponse.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(registrationResponse.Body)
+		registrationResponse.Body.Close()
+		t.Fatalf("registration status=%d body=%s", registrationResponse.StatusCode, body)
+	}
+	if err := json.NewDecoder(registrationResponse.Body).Decode(&registration); err != nil {
+		registrationResponse.Body.Close()
+		t.Fatal(err)
+	}
+	registrationResponse.Body.Close()
+	if registration.ClientID == "" || !containsString(registration.Grants, "authorization_code") || len(registration.Redirects) != 1 || registration.Redirects[0] != redirectURI {
+		t.Fatalf("registration=%+v", registration)
+	}
+
+	// The UI calls /admin/session and then posts the authorization form.
+	sessionResponse, err := client.Get(server.URL + "/admin/session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session map[string]any
+	if err := json.NewDecoder(sessionResponse.Body).Decode(&session); err != nil {
+		sessionResponse.Body.Close()
+		t.Fatalf("admin session is not JSON: %v", err)
+	}
+	sessionResponse.Body.Close()
+	if session["configured"] != true || session["authenticated"] != false {
+		t.Fatalf("admin session=%v", session)
+	}
+
+	verifier := strings.Repeat("v", 43)
+	challengeDigest := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(challengeDigest[:])
+	state := "extension-oauth-state"
+	resource := server.URL + "/mcp"
+	params := url.Values{
+		"response_type": {"code"}, "client_id": {registration.ClientID}, "redirect_uri": {redirectURI},
+		"scope": {"mcp:tools"}, "state": {state}, "code_challenge": {challenge},
+		"code_challenge_method": {"S256"}, "resource": {resource},
+	}
+	authorizeURL := server.URL + "/oauth/authorize?" + params.Encode()
+	pageResponse, err := client.Get(authorizeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := io.ReadAll(pageResponse.Body)
+	pageResponse.Body.Close()
+	if err != nil || pageResponse.StatusCode != http.StatusOK {
+		t.Fatalf("authorize page status=%d err=%v", pageResponse.StatusCode, err)
+	}
+	marker := `name="toolsmith-oauth-csrf" content="`
+	start := strings.Index(string(page), marker)
+	if start < 0 {
+		t.Fatalf("OAuth page is missing its CSRF meta tag: %s", page)
+	}
+	start += len(marker)
+	end := strings.Index(string(page)[start:], `"`)
+	if end < 0 {
+		t.Fatal("OAuth CSRF meta tag is malformed")
+	}
+	csrf := string(page)[start : start+end]
+	form := url.Values{}
+	for key, values := range params {
+		form[key] = values
+	}
+	form.Set("_oauth_csrf", csrf)
+	form.Set("username", "extension-admin")
+	form.Set("password", "extension-test-password")
+	form.Set("decision", "approve")
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	authorizeResponse, err := noRedirect.PostForm(server.URL+"/oauth/authorize", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	location, err := url.Parse(authorizeResponse.Header.Get("Location"))
+	if authorizeResponse.StatusCode != http.StatusFound || err != nil {
+		body, _ := io.ReadAll(authorizeResponse.Body)
+		authorizeResponse.Body.Close()
+		t.Fatalf("authorize submit status=%d location=%q body=%s", authorizeResponse.StatusCode, authorizeResponse.Header.Get("Location"), body)
+	}
+	authorizeResponse.Body.Close()
+	if location.Query().Get("state") != state || location.Query().Get("code") == "" {
+		t.Fatalf("OAuth callback location=%s", location)
+	}
+
+	// Exchange the authorization code exactly as background.js does.
+	tokenForm := url.Values{"grant_type": {"authorization_code"}, "code": {location.Query().Get("code")}, "redirect_uri": {redirectURI}, "client_id": {registration.ClientID}, "code_verifier": {verifier}, "resource": {resource}}
+	tokenResponse, err := client.PostForm(server.URL+"/oauth/token", tokenForm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tokens oauthTokenResponse
+	if err := json.NewDecoder(tokenResponse.Body).Decode(&tokens); err != nil {
+		tokenResponse.Body.Close()
+		t.Fatalf("token response is not JSON: %v", err)
+	}
+	tokenResponse.Body.Close()
+	if tokenResponse.StatusCode != http.StatusOK || tokens.AccessToken == "" || tokens.RefreshToken == "" || tokens.Scope != "mcp:tools" {
+		t.Fatalf("OAuth token response status=%d fields missing", tokenResponse.StatusCode)
+	}
+
+	// Exact first auth message sent by browser-control.js.
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/browser/ws"
+	conn, response, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		if response != nil {
+			t.Fatalf("WebSocket upgrade status=%d", response.StatusCode)
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.WriteJSON(map[string]any{"type": "auth", "token": tokens.AccessToken, "clientId": "browser_extension_exact", "label": "Chrome di Linux", "version": "0.7.3"}); err != nil {
+		t.Fatal(err)
+	}
+	var auth map[string]any
+	if err := conn.ReadJSON(&auth); err != nil {
+		t.Fatal(err)
+	}
+	if auth["type"] != "auth_ok" {
+		t.Fatalf("auth response=%v", auth)
+	}
+	if err := conn.WriteJSON(map[string]any{"type": "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	var pong map[string]any
+	if err := conn.ReadJSON(&pong); err != nil {
+		t.Fatal(err)
+	}
+	if pong["type"] != "pong" {
+		t.Fatalf("keepalive response=%v", pong)
+	}
+}
+
+func TestUnknownProtocolRoutesNeverReturnSPAHTML(t *testing.T) {
+	uiDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(uiDir, "index.html"), []byte("<html>SPA fallback</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHandler(uiDir)
+	for _, path := range []string{"/.well-known/unknown", "/oauth/unknown", "/api/unknown", "/browser/unknown"} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Header().Get("Content-Type"), "application/json") {
+			t.Errorf("%s: status=%d content-type=%q body=%q", path, recorder.Code, recorder.Header().Get("Content-Type"), recorder.Body.String())
 		}
 	}
 }

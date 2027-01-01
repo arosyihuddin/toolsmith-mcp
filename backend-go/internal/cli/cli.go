@@ -570,6 +570,47 @@ func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) er
 	if err := copyFileAtomic(a.binaryPath(), newBinary, 0o755); err != nil {
 		return fmt.Errorf("install binary: %w", err)
 	}
+	bunName := "bun"
+	if a.opts.GOOS == "windows" {
+		bunName = "bun.exe"
+	}
+	bunSource := filepath.Join(stage, bunName)
+	if _, err := os.Stat(bunSource); err == nil {
+		if err := copyFileAtomic(filepath.Join(a.binDir(), bunName), bunSource, 0o755); err != nil {
+			return fmt.Errorf("install bundled Bun runtime: %w", err)
+		}
+	} else if a.opts.GOOS == "android" {
+		if err := ensureTermuxBun(); err != nil {
+			return err
+		}
+	}
+	for _, tool := range []string{"ast-grep", "gh"} {
+		name := tool
+		if a.opts.GOOS == "windows" {
+			name += ".exe"
+		}
+		source := filepath.Join(stage, name)
+		if _, err := os.Stat(source); err == nil {
+			if err := copyFileAtomic(filepath.Join(a.binDir(), name), source, 0o755); err != nil {
+				return fmt.Errorf("install bundled %s: %w", tool, err)
+			}
+			if a.opts.GOOS != "windows" {
+				link := filepath.Join(a.userBinDir(), name)
+				_ = os.Remove(link)
+				if err := os.Symlink(filepath.Join(a.binDir(), name), link); err != nil {
+					return fmt.Errorf("expose %s on PATH: %w", tool, err)
+				}
+			}
+		} else if a.opts.GOOS == "android" {
+			if tool == "gh" {
+				if err := ensureTermuxPackage("gh"); err != nil {
+					return err
+				}
+			} else if err := ensureTermuxPackage("ast-grep"); err != nil {
+				fmt.Fprintf(a.opts.Stderr, "Warning: ast-grep is not available from the configured Termux repositories; ast_grep and ast_edit will remain unavailable: %v\n", err)
+			}
+		}
+	}
 	uiStage := filepath.Join(stage, "ui")
 	uiTarget := filepath.Join(a.appDir(), "ui")
 	if err := replaceDirectory(uiTarget, uiStage); err != nil {
@@ -602,6 +643,44 @@ func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) er
 	_ = os.Remove(link)
 	if err := os.Symlink(filepath.Join(a.binDir(), "toolsmith"), link); err != nil {
 		return err
+	}
+	return nil
+}
+
+func ensureTermuxBun() error {
+	if _, err := exec.LookPath("bun"); err == nil {
+		return nil
+	}
+	pkg, err := exec.LookPath("pkg")
+	if err != nil {
+		return errors.New("Bun is missing and the Termux pkg command is unavailable")
+	}
+	command := exec.Command(pkg, "install", "-y", "bun")
+	command.Stdout, command.Stderr = os.Stdout, os.Stderr
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("install Bun from Termux packages: %w", err)
+	}
+	if _, err := exec.LookPath("bun"); err != nil {
+		return errors.New("Termux Bun package installed but bun is not available on PATH")
+	}
+	return nil
+}
+
+func ensureTermuxPackage(name string) error {
+	if _, err := exec.LookPath(name); err == nil {
+		return nil
+	}
+	pkg, err := exec.LookPath("pkg")
+	if err != nil {
+		return fmt.Errorf("%s is missing and the Termux pkg command is unavailable", name)
+	}
+	command := exec.Command(pkg, "install", "-y", name)
+	output, runErr := command.CombinedOutput()
+	if runErr != nil {
+		return fmt.Errorf("install %s from Termux packages: %w: %s", name, runErr, strings.TrimSpace(string(output)))
+	}
+	if _, err := exec.LookPath(name); err != nil {
+		return fmt.Errorf("Termux package %s installed but binary is not available on PATH", name)
 	}
 	return nil
 }

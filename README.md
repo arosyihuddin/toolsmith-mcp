@@ -201,7 +201,7 @@ toolsmith uninstall --purge  # remove the program and everything in ~/.toolsmith
 
 ### Overview
 
-- Runtime: Go (single native executable). The internal SvelteKit console is a separately built static SPA.
+- Runtime: Go backend plus bundled Bun 1.4.0 for JavaScript `eval`, ast-grep 0.51.4 for structural search/edit, and GitHub CLI 2.108.0 for GitHub tools. The internal SvelteKit console is a separately built static SPA. Desktop releases install these binaries automatically; Termux installs Bun and `gh` from Termux packages, while `ast-grep` is attempted from configured Termux repositories and remains unavailable if that package is absent.
 - MCP transport: HTTP endpoint at `/mcp`; see `docs/go-migration.md` for transport limitations.
 - Authentication: Bearer API token and OAuth 2.0 authorization-code flow with PKCE for supported remote MCP clients.
 - Persistence: local SQLite database with versioned SQL migrations.
@@ -288,7 +288,7 @@ The full dashboard lives in the separate [toolsmith-console](https://github.com/
 
 ## Development
 
-Requirements: Go 1.26+ and Linux for host integrations. Bun 1.4+ is needed only when changing or rebuilding the internal SvelteKit SPA.
+Requirements: Go 1.26+ and Linux for host integrations. Bun 1.4+ is needed on development machines to rebuild the internal SvelteKit SPA; desktop release archives include Bun, ast-grep 0.51.4, and GitHub CLI 2.108.0. Android uses Termux packages for Bun and `gh`; `ast-grep` depends on package availability in the configured Termux repositories.
 
 Build and test the Go backend:
 
@@ -307,7 +307,7 @@ bun install --frozen-lockfile
 make build-ui
 ```
 
-Build both artifacts with `make build-migration`. The Go server serves the static output from `dist/ui/`; it does not run Bun or TypeScript at runtime. Integration tests must use isolated temporary databases, credentials and loopback ports, never production resources.
+Build both artifacts with `make build-migration`. The Go server serves the static output from `dist/ui/`; JavaScript `eval` runs through the bundled Bun executable (Node is not required). Integration tests must use isolated temporary databases, credentials and loopback ports, never production resources.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for Go runtime boundaries and [docs/go-migration.md](docs/go-migration.md) for known parity limitations. Keep changes local until tests, builds and diff review pass. Deployment is a separate, explicit step.
 

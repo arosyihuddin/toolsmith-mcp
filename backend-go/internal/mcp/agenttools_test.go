@@ -212,7 +212,15 @@ func TestAstGrepAndAtomicEdit(t *testing.T) {
 	if err := os.WriteFile(file, []byte(original), 0600); err != nil {
 		t.Fatal(err)
 	}
-	registry, err := RegisterCoreTools(ToolConfig{Workspace: workspace})
+	bundle := t.TempDir()
+	astGrep, err := exec.LookPath("ast-grep")
+	if err != nil {
+		t.Skip("ast-grep CLI is not installed")
+	}
+	if err := os.Symlink(astGrep, filepath.Join(bundle, "ast-grep")); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: workspace, BinaryDir: bundle})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,5 +250,97 @@ func TestAstGrepAndAtomicEdit(t *testing.T) {
 	updated, _ := os.ReadFile(file)
 	if !strings.Contains(string(updated), "println(\"updated\")") {
 		t.Fatalf("rewrite not applied: %s (%#v)", updated, applied)
+	}
+}
+
+func TestResolveToolBinaryPrefersBundledDirectory(t *testing.T) {
+	bundle := t.TempDir()
+	binary := filepath.Join(bundle, "gh")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\necho bundled\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveToolBinary(ToolConfig{BinaryDir: bundle}, "gh")
+	if err != nil || got != binary {
+		t.Fatalf("resolved=%q err=%v", got, err)
+	}
+}
+
+func TestGitHubAuthStatusExplainsOneTimeLogin(t *testing.T) {
+	bundle := t.TempDir()
+	fakeGH := filepath.Join(bundle, "gh")
+	if err := os.WriteFile(fakeGH, []byte("#!/bin/sh\necho 'You are not logged into any GitHub hosts.' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	result, err := githubTool(context.Background(), ToolConfig{Workspace: t.TempDir(), BinaryDir: bundle}, map[string]any{"operation": "auth_status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := result.(map[string]any)
+	if status["authenticated"] != false || status["login_required"] != true || !strings.Contains(status["login_command"].(string), "auth login") {
+		t.Fatalf("unexpected auth status: %#v", status)
+	}
+	if !strings.Contains(status["message"].(string), "once") {
+		t.Fatalf("missing one-time login guidance: %#v", status)
+	}
+}
+
+func TestBundledGitHubCLIAuthStatus(t *testing.T) {
+	gh, err := exec.LookPath("gh")
+	if err != nil {
+		t.Skip("GitHub CLI is not available in the test environment")
+	}
+	bundle := t.TempDir()
+	if err := os.Symlink(gh, filepath.Join(bundle, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GH_CONFIG_DIR", filepath.Join(home, ".config", "gh"))
+	result, err := githubTool(context.Background(), ToolConfig{Workspace: t.TempDir(), BinaryDir: bundle}, map[string]any{"operation": "auth_status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := result.(map[string]any)
+	if status["authenticated"] != false || status["login_required"] != true {
+		t.Fatalf("expected isolated gh to require login: %#v", status)
+	}
+}
+
+func TestGitHubOperationExplainsAuthenticationFailure(t *testing.T) {
+	bundle := t.TempDir()
+	fakeGH := filepath.Join(bundle, "gh")
+	if err := os.WriteFile(fakeGH, []byte("#!/bin/sh\necho 'not logged into any GitHub hosts' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := githubTool(context.Background(), ToolConfig{Workspace: t.TempDir(), BinaryDir: bundle}, map[string]any{"operation": "repo_view"})
+	if err == nil || !strings.Contains(err.Error(), "auth login") {
+		t.Fatalf("expected clear login instruction, got %v", err)
+	}
+}
+
+func TestEvalJavaScriptUsesBunWithFilesystemAndProcess(t *testing.T) {
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Skip("Bun is not available in the test environment")
+	}
+	workspace := t.TempDir()
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := `import { writeFileSync, readFileSync } from "node:fs";
+import process from "node:process";
+writeFileSync("eval-result.txt", "bun-fs-ok");
+console.log(JSON.stringify({ file: readFileSync("eval-result.txt", "utf8"), cwd: process.cwd(), pid: process.pid > 0 }));`
+	out, err := registry.Call(context.Background(), "eval", map[string]any{"code": code, "timeout_ms": float64(5000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := out.(map[string]any)
+	if result["exit_code"] != 0 || !strings.Contains(result["stdout"].(string), `"file":"bun-fs-ok"`) || !strings.Contains(result["stdout"].(string), `"pid":true`) {
+		t.Fatalf("eval result=%#v (Bun path %s)", result, bun)
+	}
+	if data, err := os.ReadFile(filepath.Join(workspace, "eval-result.txt")); err != nil || string(data) != "bun-fs-ok" {
+		t.Fatalf("filesystem result=%q err=%v", data, err)
 	}
 }

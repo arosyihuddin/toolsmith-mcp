@@ -100,9 +100,16 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 	}
 
 	mux := http.NewServeMux()
+	apiHandler := http.Handler(http.HandlerFunc(protocolNotFound))
+	oauthAuthorizeHandler := http.Handler(files)
 	mux.HandleFunc("/health", health)
 	if store != nil {
+		oauthAuthorization := newOAuthAuthorization(store.DB(), files)
 		mux.Handle("/oauth/token", oauthTokenEndpoint(store.DB()))
+		mux.Handle("/oauth/register", oauthRegistrationEndpoint(store.DB()))
+		mux.Handle("/oauth/revoke", oauthRevocationEndpoint(store.DB()))
+		oauthAuthorizeHandler = http.HandlerFunc(oauthAuthorization.serveAuthorize)
+		mux.Handle("/admin/session", http.HandlerFunc(oauthAuthorization.serveSession))
 		if registryErr == nil {
 			dashboardAPI := newDashboardEndpoint(store, policies, registry, token)
 			mux.Handle("/api/dashboard", dashboardAPI)
@@ -111,6 +118,13 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 		}
 	}
 	mux.Handle("/browser/ws", browserManager)
+	mux.Handle("/.well-known/", http.HandlerFunc(protocolNotFound))
+	mux.Handle("/oauth/", http.HandlerFunc(protocolNotFound))
+	mux.Handle("/browser/", http.HandlerFunc(protocolNotFound))
+	mux.Handle("/oauth/authorize", oauthAuthorizeHandler)
+	mux.Handle("/.well-known/oauth-authorization-server", oauthMetadataEndpoint())
+	mux.Handle("/.well-known/oauth-protected-resource", oauthProtectedResourceEndpoint())
+	mux.Handle("/.well-known/oauth-protected-resource/", oauthProtectedResourceEndpoint())
 	mux.HandleFunc("/api/terminal/socket", terminalManager.ServeSocket)
 	mux.HandleFunc("/api/terminals", terminalManager.ServeAPI)
 	mux.HandleFunc("/api/terminals/", terminalManager.ServeAPI)
@@ -130,8 +144,9 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 				fields[tool.Name][name] = true
 			}
 		}
-		mux.Handle("/api/", controlplane.NewAPI(policies, token, known, fields))
+		apiHandler = controlplane.NewAPI(policies, token, known, fields)
 	}
+	mux.Handle("/api/", apiHandler)
 	mux.Handle("/", files)
 	return &ApplicationHandler{handler: mux, browser: browserManager, upstream: upstreamManager, terminal: terminalManager}
 }

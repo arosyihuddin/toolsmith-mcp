@@ -19,7 +19,7 @@ help:
 	@echo ""
 	@echo "  make test          Run Go tests"
 	@echo "  make build         Build the Go backend"
-	@echo "  make build-ui      Build the internal SvelteKit SPA (Bun is UI-only)"
+	@echo "  make build-ui      Build the internal SvelteKit SPA (Bun is bundled for eval in releases)"
 	@echo "  make build-go      Build the Go backend to dist/toolsmith-go"
 	@echo "  make build-migration Build UI and Go backend"
 	@echo "  make package-go-release VERSION=x.y.z COMMIT=<sha> Build local Go release archives (no publish)"

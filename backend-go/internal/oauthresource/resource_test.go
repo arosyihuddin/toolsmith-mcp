@@ -41,3 +41,24 @@ func TestResolveRejectsInvalidPublicURL(t *testing.T) {
 		}
 	}
 }
+
+func TestResolvePrefersDirectLoopbackOriginOverConfiguredPublicURL(t *testing.T) {
+	const publicURL = "https://toolsmith.example"
+	for _, host := range []string{"127.0.0.1:48766", "localhost:48766", "[::1]:48766"} {
+		t.Run(host, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "http://"+host+"/browser/ws", nil)
+			r.RemoteAddr = "127.0.0.1:53124"
+			if got, want := Resolve(r, publicURL, "/mcp"), "http://"+host+"/mcp"; got != want {
+				t.Fatalf("Resolve()=%q, want local OAuth resource %q", got, want)
+			}
+		})
+	}
+}
+
+func TestResolveDoesNotTrustRemoteLoopbackHostSpoof(t *testing.T) {
+	r := httptest.NewRequest("GET", "http://127.0.0.1:48766/browser/ws", nil)
+	r.RemoteAddr = "198.51.100.20:53124"
+	if got, want := Resolve(r, "https://toolsmith.example", "/mcp"), "https://toolsmith.example/mcp"; got != want {
+		t.Fatalf("Resolve()=%q, want configured public resource %q", got, want)
+	}
+}

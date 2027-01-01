@@ -16,7 +16,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -283,7 +285,9 @@ func (a *App) installRelease(ctx context.Context, tag string, replacing bool) er
 		return err
 	}
 	if a.isTermux() {
-		a.configureTermuxService()
+		if err := a.configureTermuxService(); err != nil {
+			return err
+		}
 	} else if a.opts.GOOS == "linux" {
 		if err := a.writeUnit(); err != nil {
 			return err
@@ -345,7 +349,9 @@ func (a *App) installBundle(directory string) error {
 		return err
 	}
 	if a.isTermux() {
-		a.configureTermuxService()
+		if err := a.configureTermuxService(); err != nil {
+			return err
+		}
 	} else if a.opts.GOOS == "linux" {
 		if err := a.writeUnit(); err != nil {
 			return err
@@ -376,7 +382,9 @@ func (a *App) update(ctx context.Context) error {
 
 func (a *App) restartAfterRelease(info releaseInfo, verb string) error {
 	if a.isTermux() {
-		a.configureTermuxService()
+		if err := a.configureTermuxService(); err != nil {
+			return err
+		}
 		fmt.Fprintf(a.opts.Stdout, "%s Toolsmith to %s.\n", verb, info.Version)
 	} else if a.opts.GOOS == "linux" {
 		if err := a.systemctl("daemon-reload"); err != nil {
@@ -666,14 +674,15 @@ func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) er
 					return fmt.Errorf("expose %s on PATH: %w", tool, err)
 				}
 			}
-		} else if a.opts.GOOS == "android" {
-			if tool == "gh" {
-				if err := ensureTermuxPackage("gh"); err != nil {
-					return err
-				}
-			} else if err := ensureTermuxPackage("ast-grep"); err != nil {
-				fmt.Fprintf(a.opts.Stderr, "Warning: ast-grep is not available from the configured Termux repositories; ast_grep and ast_edit will remain unavailable: %v\n", err)
+		} else if a.opts.GOOS == "android" && tool == "gh" {
+			if err := ensureTermuxPackage("gh"); err != nil {
+				return err
 			}
+		}
+	}
+	if a.opts.GOOS == "android" {
+		if _, err := os.Stat(filepath.Join(a.binDir(), "ast-grep")); errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(a.opts.Stdout, "Optional tools: ast_grep and ast_edit are unavailable on Termux (ast-grep is not published in the official Termux repository).")
 		}
 	}
 	uiStage := filepath.Join(stage, "ui")
@@ -709,64 +718,167 @@ func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) er
 	if err := os.Symlink(filepath.Join(a.binDir(), "toolsmith"), link); err != nil {
 		return err
 	}
+	if a.isTermux() {
+		if err := a.configureTermuxLauncher(); err != nil {
+			return fmt.Errorf("expose toolsmith on Termux PATH: %w", err)
+		}
+	}
 	return nil
 }
 
-func (a *App) configureTermuxService() {
+// Termux already puts $PREFIX/bin on PATH. Expose the stable launcher there
+// rather than relying on ~/.toolsmith/bin being added to each shell's PATH.
+func (a *App) configureTermuxLauncher() error {
 	if !a.isTermux() {
-		return
+		return nil
+	}
+	dir := filepath.Join(a.opts.Prefix, "bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	link := filepath.Join(dir, "toolsmith")
+	target := filepath.Join(a.binDir(), "toolsmith")
+	if existing, err := os.Readlink(link); err == nil {
+		if existing == target {
+			return nil
+		}
+		return fmt.Errorf("%s already links to %s", link, existing)
+	} else if err == nil {
+		return fmt.Errorf("%s already exists and is not a symlink", link)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := os.Lstat(link); err == nil {
+		return fmt.Errorf("%s already exists and will not be overwritten", link)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Symlink(target, link)
+}
+
+func (a *App) removeTermuxLauncher() error {
+	if !a.isTermux() {
+		return nil
+	}
+	link := filepath.Join(a.opts.Prefix, "bin", "toolsmith")
+	target, err := os.Readlink(link)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if target != filepath.Join(a.binDir(), "toolsmith") {
+		return fmt.Errorf("refusing to remove unrelated Termux command symlink %s", link)
+	}
+	return os.Remove(link)
+}
+
+func (a *App) configureTermuxService() error {
+	if !a.isTermux() {
+		return nil
+	}
+	fail := func(err error) error {
+		fmt.Fprintf(a.opts.Stderr, "SERVICE VERIFICATION: FAILED — %v\n", err)
+		fmt.Fprintf(a.opts.Stderr, "Recovery: ensure termux-services is installed; if runsvdir is not running, run `service-daemon start`, then `sv-enable toolsmith` and `sv status toolsmith`. Binary remains at %q.\n", a.binaryPath())
+		return fmt.Errorf("Termux service verification failed: %w", err)
 	}
 	serviceDir := a.termuxServiceDir()
 	if err := os.MkdirAll(serviceDir, 0o700); err != nil {
-		fmt.Fprintf(a.opts.Stderr, "Warning: create Termux service: %v\n", err)
-		return
+		return fail(fmt.Errorf("create service directory: %w", err))
 	}
 	if err := os.MkdirAll(filepath.Join(serviceDir, "log"), 0o700); err != nil {
-		fmt.Fprintf(a.opts.Stderr, "Warning: create Termux log service: %v\n", err)
-		return
+		return fail(fmt.Errorf("create service log directory: %w", err))
 	}
 	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'" }
 	shebang := "#!" + filepath.Join(a.opts.Prefix, "bin", "sh") + "\n"
 	run := shebang + "cd " + quote(a.appDir()) + "\nexport NODE_ENV=production\nexport TOOLSMITH_CONFIG=" + quote(a.configFile()) + "\nexport TOOLSMITH_DATA_DIR=" + quote(a.dataDir()) + "\nexport TOOLSMITH_UI_DIR=" + quote(filepath.Join(a.appDir(), "ui")) + "\nexport TOOLSMITH_DEFAULT_CWD=" + quote(filepath.Join(a.root(), "workspace")) + "\nexport PATH=" + quote(a.binDir()+":"+os.Getenv("PATH")) + "\nexec " + quote(a.binaryPath()) + "\n"
 	logRun := shebang + "exec " + quote(filepath.Join(a.opts.Prefix, "share", "termux-services", "svlogger")) + "\n"
 	if err := writeAtomic(filepath.Join(serviceDir, "run"), []byte(run), 0o700); err != nil {
-		fmt.Fprintf(a.opts.Stderr, "Warning: write Termux service: %v\n", err)
-		return
+		return fail(fmt.Errorf("write service run script: %w", err))
 	}
 	if err := writeAtomic(filepath.Join(serviceDir, "log", "run"), []byte(logRun), 0o700); err != nil {
-		fmt.Fprintf(a.opts.Stderr, "Warning: write Termux log service: %v\n", err)
-		return
+		return fail(fmt.Errorf("write service log script: %w", err))
 	}
 	if !a.termuxServiceAvailable() {
 		if pkg, err := exec.LookPath("pkg"); err == nil {
-			cmd := exec.Command(pkg, "install", "-y", "termux-services")
+			cmd := exec.Command(pkg, "install", "-y", "termux-services", "runit")
 			cmd.Stdout, cmd.Stderr = a.opts.Stdout, a.opts.Stderr
 			if installErr := cmd.Run(); installErr != nil {
-				fmt.Fprintf(a.opts.Stderr, "Warning: could not install termux-services (%v). Toolsmith binary and service scripts are installed. Later run: pkg install termux-services && service-daemon start && sv-enable toolsmith. Manual fallback: %q\n", installErr, a.binaryPath())
-				return
+				return fail(fmt.Errorf("could not install termux-services and runit: %w; retry `pkg install -y termux-services runit`", installErr))
 			}
 		}
 	}
 	if !a.termuxServiceAvailable() {
-		fmt.Fprintf(a.opts.Stderr, "Warning: termux-services/sv is unavailable. Toolsmith binary and service scripts are installed but will not auto-start. Run: pkg install termux-services && service-daemon start && sv-enable toolsmith. Manual fallback: %q\n", a.binaryPath())
-		return
+		return fail(fmt.Errorf("termux-services is unavailable; install with `pkg install -y termux-services runit`"))
 	}
-	if _, err := exec.LookPath("service-daemon"); err == nil {
-		if _, statErr := os.Stat(filepath.Join(a.opts.Prefix, "var", "run", "service-daemon.pid")); errors.Is(statErr, os.ErrNotExist) {
-			if daemonErr := a.runTermuxCommand("service-daemon", "start"); daemonErr != nil {
-				fmt.Fprintf(a.opts.Stderr, "Warning: start Termux service daemon: %v\n", daemonErr)
-			}
+
+	// termux-services installs login hooks, but they do not run in the shell
+	// that performed pkg install. Start its official daemon and wait until
+	// runsv has created the service's supervise/ok FIFO before calling sv.
+	svDir := filepath.Join(a.opts.Prefix, "var", "service")
+	if err := os.MkdirAll(svDir, 0o700); err != nil {
+		return fail(fmt.Errorf("create supervisor directory: %w", err))
+	}
+	supervisorReady := filepath.Join(serviceDir, "supervise", "ok")
+	// The shell login hook may already have started runsvdir. Avoid invoking
+	// service-daemon twice: its start-stop-daemon wrapper is not idempotent.
+	if err := waitForTermuxSupervisor(supervisorReady, 250*time.Millisecond); err != nil && !termuxServiceDaemonRunning(a.opts.Prefix) {
+		if startErr := a.runTermuxCommand("service-daemon", "start"); startErr != nil {
+			return fail(fmt.Errorf("could not start runsvdir: %w", startErr))
 		}
 	}
+	if err := waitForTermuxSupervisor(supervisorReady, 5*time.Second); err != nil {
+		return fail(fmt.Errorf("runsvdir did not prepare Toolsmith supervision: %w", err))
+	}
 	if err := a.runTermuxCommand("sv-enable", "toolsmith"); err != nil {
-		fmt.Fprintf(a.opts.Stderr, "Warning: enable Termux service: %v; run manually: %q\n", err, a.binaryPath())
-		return
+		return fail(fmt.Errorf("enable Toolsmith service: %w", err))
 	}
-	if err := a.runTermuxCommand("sv", "up", "toolsmith"); err != nil {
-		fmt.Fprintf(a.opts.Stderr, "Warning: start Termux service: %v; run manually: %q\n", err, a.binaryPath())
-		return
+	if err := a.termuxServiceCommand("start"); err != nil {
+		return fail(fmt.Errorf("start Toolsmith service: %w", err))
 	}
-	fmt.Fprintln(a.opts.Stdout, "Termux service enabled and started (termux-services).")
+	status, err := a.termuxServiceStatus()
+	if status != "" {
+		fmt.Fprintf(a.opts.Stdout, "Termux service status: %s\n", status)
+	} else {
+		fmt.Fprintln(a.opts.Stdout, "Termux service status: no status output")
+	}
+	if err != nil {
+		return fail(fmt.Errorf("`sv status toolsmith` failed: %w", err))
+	}
+	if !strings.Contains(status, "run:") || strings.Contains(status, "down:") {
+		return fail(fmt.Errorf("`sv status toolsmith` did not report a running service: %s", status))
+	}
+	fmt.Fprintln(a.opts.Stdout, "SERVICE VERIFICATION: RUNNING")
+	return nil
+}
+
+func termuxServiceDaemonRunning(prefix string) bool {
+	data, err := os.ReadFile(filepath.Join(prefix, "var", "run", "service-daemon.pid"))
+	if err != nil {
+		return false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 {
+		return false
+	}
+	err = syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func waitForTermuxSupervisor(readyPath string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if info, err := os.Stat(readyPath); err == nil && info.Mode()&os.ModeNamedPipe != 0 {
+			return nil
+		} else if err == nil {
+			return fmt.Errorf("%s exists but is not a runit FIFO", readyPath)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s was not created within %s", readyPath, timeout)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func (a *App) runTermuxCommand(name string, args ...string) error {
@@ -777,6 +889,21 @@ func (a *App) runTermuxCommand(name string, args ...string) error {
 		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return nil
+}
+
+func (a *App) termuxServiceStatus() (string, error) {
+	if !a.termuxServiceAvailable() {
+		return "", errors.New("termux-services is unavailable")
+	}
+	cmd := exec.Command("sv", "status", "toolsmith")
+	cmd.Env = append(os.Environ(), "PREFIX="+a.opts.Prefix, "SVDIR="+filepath.Join(a.opts.Prefix, "var", "service"), "LOGDIR="+filepath.Join(a.opts.Prefix, "var", "log"))
+	var output strings.Builder
+	cmd.Stdout = &output
+	cmd.Stderr = a.opts.Stderr
+	if err := cmd.Run(); err != nil {
+		return strings.TrimSpace(output.String()), fmt.Errorf("sv status toolsmith: %w", err)
+	}
+	return strings.TrimSpace(output.String()), nil
 }
 
 func (a *App) termuxServiceCommand(command string) error {
@@ -900,6 +1027,9 @@ func (a *App) uninstall(purge bool) error {
 		_ = os.Remove(filepath.Join(a.binDir(), "toolsmith.cmd"))
 	} else {
 		_ = os.Remove(filepath.Join(a.userBinDir(), "toolsmith"))
+	}
+	if err := a.removeTermuxLauncher(); err != nil {
+		return err
 	}
 	if purge {
 		if err := os.RemoveAll(a.root()); err != nil {

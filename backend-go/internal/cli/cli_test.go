@@ -8,13 +8,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNewUsesReleaseAPIURLFromEnvironment(t *testing.T) {
@@ -558,6 +561,45 @@ if [ "$1" = install ]; then /bin/ln -sf /bin/true "` + binaryPath + `"; fi
 	}
 }
 
+func TestTermuxServiceDaemonRunningUsesPIDFile(t *testing.T) {
+	prefix := t.TempDir()
+	pidFile := filepath.Join(prefix, "var", "run", "service-daemon.pid")
+	if err := os.MkdirAll(filepath.Dir(pidFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !termuxServiceDaemonRunning(prefix) {
+		t.Fatal("current process PID should be detected as active daemon")
+	}
+	if err := os.WriteFile(pidFile, []byte("invalid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if termuxServiceDaemonRunning(prefix) {
+		t.Fatal("invalid PID file must not be treated as active daemon")
+	}
+}
+
+func TestWaitForTermuxSupervisorRequiresRunitFIFO(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "supervise", "ok")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("not a fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForTermuxSupervisor(path, 10*time.Millisecond); err == nil || !strings.Contains(err.Error(), "not a runit FIFO") {
+		t.Fatalf("expected invalid FIFO error, got %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForTermuxSupervisor(path, 10*time.Millisecond); err == nil || !strings.Contains(err.Error(), "was not created") {
+		t.Fatalf("expected supervisor timeout, got %v", err)
+	}
+}
+
 func TestTermuxInstallServiceCommandsAndUninstall(t *testing.T) {
 	root := t.TempDir()
 	prefix := filepath.Join(root, "prefix")
@@ -567,12 +609,12 @@ func TestTermuxInstallServiceCommandsAndUninstall(t *testing.T) {
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("PATH", bin+":"+filepath.Join(prefix, "bin")+":"+os.Getenv("PATH"))
 	t.Setenv("PREFIX", prefix)
 	t.Setenv("HOME", home)
 	t.Setenv("TOOLSMITH_TEST_LOG", calls)
 	mock := filepath.Join(bin, "mock-service-tool")
-	body := "#!/bin/sh\nname=${0##*/}\nprintf '%s %s SVDIR=%s LOGDIR=%s\\n' \"$name\" \"$*\" \"$SVDIR\" \"$LOGDIR\" >> \"$TOOLSMITH_TEST_LOG\"\n"
+	body := "#!/bin/sh\nname=${0##*/}\nprintf '%s %s SVDIR=%s LOGDIR=%s\\n' \"$name\" \"$*\" \"$SVDIR\" \"$LOGDIR\" >> \"$TOOLSMITH_TEST_LOG\"\nif [ \"$name\" = service-daemon ] && [ \"$1\" = start ]; then mkdir -p \"$SVDIR/toolsmith/supervise\"; /usr/bin/mkfifo \"$SVDIR/toolsmith/supervise/ok\"; fi\nif [ \"$name\" = sv-enable ] && [ ! -p \"$SVDIR/toolsmith/supervise/ok\" ]; then echo 'supervise/ok missing' >&2; exit 1; fi\nif [ \"$name\" = sv ] && [ \"$1\" = status ]; then if [ \"$TOOLSMITH_TEST_STATUS\" = down ]; then echo 'down: toolsmith: normally up'; exit 1; else echo 'run: toolsmith: (pid 123) 1s'; fi; fi\n"
 	if err := os.WriteFile(mock, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +624,7 @@ func TestTermuxInstallServiceCommandsAndUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle := t.TempDir()
-	for name, content := range map[string]string{"toolsmith": "android-binary", "bun": "bun", "gh": "gh", "ast-grep": "ast-grep", "release.json": `{"version":"0.13.7","commit":"abcdef123456","ref":"v0.13.7"}`} {
+	for name, content := range map[string]string{"toolsmith": "#!/bin/sh\necho TOOLSMITH_BINARY_OK\n", "bun": "bun", "gh": "gh", "release.json": `{"version":"0.13.7","commit":"abcdef123456","ref":"v0.13.7"}`} {
 		if err := os.WriteFile(filepath.Join(bundle, name), []byte(content), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -593,10 +635,39 @@ func TestTermuxInstallServiceCommandsAndUninstall(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bundle, "ui", "index.html"), []byte("ui"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "android", GOARCH: "arm64", Prefix: prefix})
+	var stdout, stderr bytes.Buffer
+	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "android", GOARCH: "arm64", Prefix: prefix, Stdout: &stdout, Stderr: &stderr})
 	if err := app.installBundle(bundle); err != nil {
 		t.Fatal(err)
 	}
+	commandPath := filepath.Join(prefix, "bin", "toolsmith")
+	if target, err := os.Readlink(commandPath); err != nil || target != filepath.Join(app.binDir(), "toolsmith") {
+		t.Fatalf("Termux command symlink=%q err=%v", target, err)
+	}
+	resolved, err := exec.LookPath("toolsmith")
+	if err != nil || resolved != commandPath || strings.Contains(os.Getenv("PATH"), app.binDir()) {
+		t.Fatalf("toolsmith not resolvable through initial Termux PATH: resolved=%q err=%v PATH=%s", resolved, err, os.Getenv("PATH"))
+	}
+	if output, err := exec.Command("toolsmith", "version").CombinedOutput(); err != nil || !strings.Contains(string(output), "TOOLSMITH_BINARY_OK") {
+		t.Fatalf("toolsmith command did not execute through Termux PATH: output=%s err=%v", output, err)
+	}
+	if err := app.configureTermuxLauncher(); err != nil {
+		t.Fatalf("launcher setup is not idempotent: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "SERVICE VERIFICATION: RUNNING") || !strings.Contains(stdout.String(), "run: toolsmith:") {
+		t.Fatalf("missing real service status verification: %s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "ast_grep and ast_edit are unavailable on Termux") {
+		t.Fatalf("ast-grep limitation not reported: %s", stdout.String())
+	}
+	t.Setenv("TOOLSMITH_TEST_STATUS", "down")
+	if err := app.configureTermuxService(); err == nil || !strings.Contains(err.Error(), "sv status toolsmith") {
+		t.Fatalf("down service must fail verification: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "down: toolsmith:") || !strings.Contains(stderr.String(), "SERVICE VERIFICATION: FAILED") {
+		t.Fatalf("failed status must be visible, stdout=%s stderr=%s", stdout.String(), stderr.String())
+	}
+	t.Setenv("TOOLSMITH_TEST_STATUS", "")
 	for _, file := range []string{filepath.Join(app.termuxServiceDir(), "run"), filepath.Join(app.termuxServiceDir(), "log", "run")} {
 		if info, err := os.Stat(file); err != nil || info.Mode().Perm()&0o111 == 0 {
 			t.Fatalf("service script %s missing/not executable: %v", file, err)
@@ -627,7 +698,7 @@ func TestTermuxInstallServiceCommandsAndUninstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"pkg install -y termux-services", "service-daemon start", "sv-enable toolsmith", "sv up toolsmith", "sv down toolsmith", "sv restart toolsmith", "sv status toolsmith", "tail -n 100 -F " + app.termuxLogDir() + "/current", "SVDIR=" + filepath.Join(prefix, "var", "service"), "LOGDIR=" + filepath.Join(prefix, "var", "log")} {
+	for _, want := range []string{"pkg install -y termux-services runit", "service-daemon start", "sv-enable toolsmith", "sv up toolsmith", "sv down toolsmith", "sv restart toolsmith", "sv status toolsmith", "tail -n 100 -F " + app.termuxLogDir() + "/current", "SVDIR=" + filepath.Join(prefix, "var", "service"), "LOGDIR=" + filepath.Join(prefix, "var", "log")} {
 		if !strings.Contains(string(callsData), want) {
 			t.Errorf("service calls missing %q: %s", want, callsData)
 		}
@@ -639,6 +710,12 @@ func TestTermuxInstallServiceCommandsAndUninstall(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("uninstall left %s: %v", path, err)
 		}
+	}
+	if _, err := os.Lstat(commandPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("uninstall left Termux command symlink: %v", err)
+	}
+	if resolved, err := exec.LookPath("toolsmith"); err == nil && resolved == commandPath {
+		t.Error("uninstall left toolsmith on PATH")
 	}
 	if _, err := os.Stat(app.configFile()); err != nil {
 		t.Errorf("uninstall should preserve config: %v", err)
@@ -672,8 +749,8 @@ func TestTermuxInstallFallsBackWhenTermuxServicesUnavailable(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "android", GOARCH: "arm64", Prefix: prefix, Stdout: &stdout, Stderr: &stderr})
-	if err := app.installBundle(bundle); err != nil {
-		t.Fatalf("binary install must survive service package failure: %v", err)
+	if err := app.installBundle(bundle); err == nil || !strings.Contains(err.Error(), "Termux service verification failed") {
+		t.Fatalf("service setup failure must fail installer verification: %v", err)
 	}
 	if _, err := os.Stat(app.binaryPath()); err != nil {
 		t.Fatalf("binary missing after fallback: %v", err)
@@ -681,7 +758,7 @@ func TestTermuxInstallFallsBackWhenTermuxServicesUnavailable(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(app.termuxServiceDir(), "run")); err != nil {
 		t.Fatalf("service script should be ready for later manual enable: %v", err)
 	}
-	if !strings.Contains(stderr.String(), "service-daemon start") || !strings.Contains(stderr.String(), "pkg install termux-services") || !strings.Contains(stderr.String(), app.binaryPath()) {
+	if !strings.Contains(stderr.String(), "SERVICE VERIFICATION: FAILED") || !strings.Contains(stderr.String(), "could not install termux-services") {
 		t.Fatalf("manual fallback instructions missing: %s", stderr.String())
 	}
 	if err := app.serviceCommand("start"); err == nil || !strings.Contains(err.Error(), "pkg install termux-services") {

@@ -21,6 +21,7 @@ help:
 	@echo "  make build         Build the Go backend"
 	@echo "  make build-ui      Build the internal SvelteKit SPA (Bun is bundled for eval in releases)"
 	@echo "  make build-go      Build the Go backend to dist/toolsmith-go"
+	@echo "  make dev-go        Run the Dev server (port 48766) with auto reload"
 	@echo "  make build-migration Build UI and Go backend"
 	@echo "  make package-go-release VERSION=x.y.z COMMIT=<sha> Build local Go release archives (no publish)"
 
@@ -67,8 +68,10 @@ build-go:
 
 build-migration: build-ui build-go
 
+# Restarts the Dev server whenever backend-go changes; Ctrl+C stops both.
 dev-go: build-go
-	MCP_HTTP_PORT=48766 TOOLSMITH_CONFIG=$(CURDIR)/config.yml TOOLSMITH_DATA_DIR=$(CURDIR)/data TOOLSMITH_UI_DIR=$(CURDIR)/dist/ui ./dist/toolsmith-go
+	cd backend-go && $(GO) build -o ../dist/toolsmith-devwatch ./cmd/devwatch
+	GO="$(GO)" MCP_HTTP_PORT=48766 TOOLSMITH_CONFIG=$(CURDIR)/config.yml TOOLSMITH_DATA_DIR=$(CURDIR)/data TOOLSMITH_UI_DIR=$(CURDIR)/dist/ui ./dist/toolsmith-devwatch -dir backend-go -bin ./dist/toolsmith-go -- ./scripts/build-go.sh
 
 package-go-release: build-ui
 	@test -n "$(VERSION)" || (echo "Set VERSION=x.y.z" >&2; exit 2)

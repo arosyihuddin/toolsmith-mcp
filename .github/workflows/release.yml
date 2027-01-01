@@ -23,7 +23,7 @@ jobs:
 
       - name: Test Go backend
         working-directory: backend-go
-        run: go test ./...
+        run: go test ./... 2>&1 | tee /tmp/go-test.log; test ${PIPESTATUS[0]} -eq 0 || { grep -E '^(--- FAIL|FAIL|panic)' /tmp/go-test.log | head -20 | while read -r l; do echo "::error::$l"; done; exit 1; }
 
       - name: Vet Go backend
         working-directory: backend-go

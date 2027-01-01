@@ -53,6 +53,7 @@ type Options struct {
 	Stdout      io.Writer
 	Stderr      io.Writer
 	Systemctl   string
+	Prefix      string
 }
 type App struct{ opts Options }
 
@@ -93,6 +94,9 @@ func New(opts Options) *App {
 	if opts.Systemctl == "" {
 		opts.Systemctl = "systemctl"
 	}
+	if opts.Prefix == "" {
+		opts.Prefix = os.Getenv("PREFIX")
+	}
 	return &App{opts: opts}
 }
 
@@ -120,6 +124,23 @@ func (a *App) installedBinaryName() string {
 }
 func (a *App) binaryPath() string { return filepath.Join(a.binDir(), a.installedBinaryName()) }
 func (a *App) unitPath() string   { return filepath.Join(a.unitDir(), serviceName) }
+func (a *App) isTermux() bool     { return a.opts.GOOS == "android" && a.opts.Prefix != "" }
+func (a *App) termuxServiceDir() string {
+	return filepath.Join(a.opts.Prefix, "var", "service", "toolsmith")
+}
+func (a *App) termuxLogDir() string {
+	return filepath.Join(a.opts.Prefix, "var", "log", "sv", "toolsmith")
+}
+func (a *App) termuxServiceAvailable() bool {
+	if !a.isTermux() {
+		return false
+	}
+	_, svErr := exec.LookPath("sv")
+	_, enableErr := exec.LookPath("sv-enable")
+	_, disableErr := exec.LookPath("sv-disable")
+	_, loggerErr := os.Stat(filepath.Join(a.opts.Prefix, "share", "termux-services", "svlogger"))
+	return svErr == nil && enableErr == nil && disableErr == nil && loggerErr == nil
+}
 
 func (a *App) Run(ctx context.Context, args []string) error {
 	command := "help"
@@ -185,6 +206,9 @@ func (a *App) status() error {
 	if info, err := a.readInstalledRelease(); err == nil {
 		fmt.Fprintf(a.opts.Stdout, "Toolsmith %s (%s)\nCommit: %s\n", info.Version, info.Ref, info.Commit)
 	}
+	if a.isTermux() {
+		return a.termuxServiceCommand("status")
+	}
 	if a.opts.GOOS != "linux" {
 		fmt.Fprintln(a.opts.Stdout, "Installed; no background service is configured on this OS. Run the Toolsmith binary manually.")
 		return nil
@@ -193,6 +217,9 @@ func (a *App) status() error {
 }
 
 func (a *App) serviceCommand(command string) error {
+	if a.isTermux() {
+		return a.termuxServiceCommand(command)
+	}
 	if a.opts.GOOS != "linux" {
 		return fmt.Errorf("background service commands are supported on Linux only (got %s); run %q manually", a.opts.GOOS, a.binaryPath())
 	}
@@ -225,7 +252,9 @@ func (a *App) install(ctx context.Context) error {
 	if err := a.configureUserPath(); err != nil {
 		return err
 	}
-	if a.opts.GOOS == "linux" {
+	if a.isTermux() {
+		a.configureTermuxService()
+	} else if a.opts.GOOS == "linux" {
 		if err := a.writeUnit(); err != nil {
 			return err
 		}
@@ -240,7 +269,7 @@ func (a *App) install(ctx context.Context) error {
 		}
 	}
 	fmt.Fprintf(a.opts.Stdout, "Installed Toolsmith %s. Config and data are in %s.\n", info.Version, a.root())
-	if a.opts.GOOS != "linux" {
+	if a.opts.GOOS != "linux" && !a.isTermux() {
 		fmt.Fprintf(a.opts.Stdout, "No service manager was installed; start it with %q.\n", a.binaryPath())
 	}
 	return nil
@@ -285,7 +314,9 @@ func (a *App) installBundle(directory string) error {
 	if err := a.configureUserPath(); err != nil {
 		return err
 	}
-	if a.opts.GOOS == "linux" {
+	if a.isTermux() {
+		a.configureTermuxService()
+	} else if a.opts.GOOS == "linux" {
 		if err := a.writeUnit(); err != nil {
 			return err
 		}
@@ -300,7 +331,7 @@ func (a *App) installBundle(directory string) error {
 		}
 	}
 	fmt.Fprintf(a.opts.Stdout, "Installed Toolsmith %s from verified local bundle.\n", info.Version)
-	if a.opts.GOOS != "linux" {
+	if a.opts.GOOS != "linux" && !a.isTermux() {
 		fmt.Fprintf(a.opts.Stdout, "No service manager was installed; start it with %q.\n", a.binaryPath())
 	}
 	return nil
@@ -310,7 +341,7 @@ func (a *App) update(ctx context.Context) error {
 	if _, err := os.Stat(a.binaryPath()); err != nil {
 		return errors.New("Toolsmith is not installed; run: toolsmith install")
 	}
-	if a.opts.GOOS == "linux" {
+	if a.opts.GOOS == "linux" && !a.isTermux() {
 		if err := a.ensureUserManager(); err != nil {
 			return err
 		}
@@ -320,10 +351,16 @@ func (a *App) update(ctx context.Context) error {
 		return err
 	}
 	defer os.RemoveAll(filepath.Dir(stage))
+	if a.isTermux() && a.termuxServiceAvailable() {
+		_ = a.runTermuxCommand("sv", "down", "toolsmith")
+	}
 	if err := a.installStage(stage, info, true); err != nil {
 		return err
 	}
-	if a.opts.GOOS == "linux" {
+	if a.isTermux() {
+		a.configureTermuxService()
+		fmt.Fprintf(a.opts.Stdout, "Updated Toolsmith to %s.\n", info.Version)
+	} else if a.opts.GOOS == "linux" {
 		if err := a.systemctl("daemon-reload"); err != nil {
 			return err
 		}
@@ -339,7 +376,7 @@ func (a *App) update(ctx context.Context) error {
 
 func (a *App) ensureDirectories() error {
 	dirs := []string{a.root(), a.appDir(), a.binDir(), a.dataDir(), a.configDir()}
-	if a.opts.GOOS == "linux" {
+	if a.opts.GOOS == "linux" && !a.isTermux() {
 		dirs = append(dirs, a.unitDir())
 	}
 	if a.opts.GOOS != "windows" {
@@ -650,6 +687,87 @@ func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) er
 	return nil
 }
 
+func (a *App) configureTermuxService() {
+	if !a.isTermux() {
+		return
+	}
+	serviceDir := a.termuxServiceDir()
+	if err := os.MkdirAll(serviceDir, 0o700); err != nil {
+		fmt.Fprintf(a.opts.Stderr, "Warning: create Termux service: %v\n", err)
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(serviceDir, "log"), 0o700); err != nil {
+		fmt.Fprintf(a.opts.Stderr, "Warning: create Termux log service: %v\n", err)
+		return
+	}
+	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'" }
+	shebang := "#!" + filepath.Join(a.opts.Prefix, "bin", "sh") + "\n"
+	run := shebang + "cd " + quote(a.appDir()) + "\nexport NODE_ENV=production\nexport TOOLSMITH_CONFIG=" + quote(a.configFile()) + "\nexport TOOLSMITH_DATA_DIR=" + quote(a.dataDir()) + "\nexport TOOLSMITH_UI_DIR=" + quote(filepath.Join(a.appDir(), "ui")) + "\nexport TOOLSMITH_DEFAULT_CWD=" + quote(filepath.Join(a.root(), "workspace")) + "\nexport PATH=" + quote(a.binDir()+":"+os.Getenv("PATH")) + "\nexec " + quote(a.binaryPath()) + "\n"
+	logRun := shebang + "exec " + quote(filepath.Join(a.opts.Prefix, "share", "termux-services", "svlogger")) + "\n"
+	if err := writeAtomic(filepath.Join(serviceDir, "run"), []byte(run), 0o700); err != nil {
+		fmt.Fprintf(a.opts.Stderr, "Warning: write Termux service: %v\n", err)
+		return
+	}
+	if err := writeAtomic(filepath.Join(serviceDir, "log", "run"), []byte(logRun), 0o700); err != nil {
+		fmt.Fprintf(a.opts.Stderr, "Warning: write Termux log service: %v\n", err)
+		return
+	}
+	if !a.termuxServiceAvailable() {
+		if pkg, err := exec.LookPath("pkg"); err == nil {
+			cmd := exec.Command(pkg, "install", "-y", "termux-services")
+			cmd.Stdout, cmd.Stderr = a.opts.Stdout, a.opts.Stderr
+			if installErr := cmd.Run(); installErr != nil {
+				fmt.Fprintf(a.opts.Stderr, "Warning: could not install termux-services (%v). Toolsmith binary and service scripts are installed. Later run: pkg install termux-services && service-daemon start && sv-enable toolsmith. Manual fallback: %q\n", installErr, a.binaryPath())
+				return
+			}
+		}
+	}
+	if !a.termuxServiceAvailable() {
+		fmt.Fprintf(a.opts.Stderr, "Warning: termux-services/sv is unavailable. Toolsmith binary and service scripts are installed but will not auto-start. Run: pkg install termux-services && service-daemon start && sv-enable toolsmith. Manual fallback: %q\n", a.binaryPath())
+		return
+	}
+	if _, err := exec.LookPath("service-daemon"); err == nil {
+		if _, statErr := os.Stat(filepath.Join(a.opts.Prefix, "var", "run", "service-daemon.pid")); errors.Is(statErr, os.ErrNotExist) {
+			if daemonErr := a.runTermuxCommand("service-daemon", "start"); daemonErr != nil {
+				fmt.Fprintf(a.opts.Stderr, "Warning: start Termux service daemon: %v\n", daemonErr)
+			}
+		}
+	}
+	if err := a.runTermuxCommand("sv-enable", "toolsmith"); err != nil {
+		fmt.Fprintf(a.opts.Stderr, "Warning: enable Termux service: %v; run manually: %q\n", err, a.binaryPath())
+		return
+	}
+	if err := a.runTermuxCommand("sv", "up", "toolsmith"); err != nil {
+		fmt.Fprintf(a.opts.Stderr, "Warning: start Termux service: %v; run manually: %q\n", err, a.binaryPath())
+		return
+	}
+	fmt.Fprintln(a.opts.Stdout, "Termux service enabled and started (termux-services).")
+}
+
+func (a *App) runTermuxCommand(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Env = append(os.Environ(), "PREFIX="+a.opts.Prefix, "SVDIR="+filepath.Join(a.opts.Prefix, "var", "service"), "LOGDIR="+filepath.Join(a.opts.Prefix, "var", "log"))
+	cmd.Stdout, cmd.Stderr, cmd.Stdin = a.opts.Stdout, a.opts.Stderr, os.Stdin
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+func (a *App) termuxServiceCommand(command string) error {
+	if !a.termuxServiceAvailable() {
+		return fmt.Errorf("termux-services is unavailable; install it with `pkg install termux-services`, then run `service-daemon start && sv-enable toolsmith`; manual fallback: %q", a.binaryPath())
+	}
+	if command == "logs" {
+		return a.runCommand("tail", "-n", "100", "-F", filepath.Join(a.termuxLogDir(), "current"))
+	}
+	verb := map[string]string{"start": "up", "stop": "down", "restart": "restart", "status": "status"}[command]
+	if verb == "" {
+		return fmt.Errorf("unsupported Termux service command %q", command)
+	}
+	return a.runTermuxCommand("sv", verb, "toolsmith")
+}
+
 func ensureTermuxBun() error {
 	if _, err := exec.LookPath("bun"); err == nil {
 		return nil
@@ -693,7 +811,11 @@ func (a *App) rollback() error {
 	if _, err := os.Stat(previous); err != nil {
 		return errors.New("no previous binary is available for rollback")
 	}
-	if a.opts.GOOS == "linux" {
+	if a.isTermux() {
+		if err := a.termuxServiceCommand("stop"); err != nil {
+			return err
+		}
+	} else if a.opts.GOOS == "linux" {
 		if err := a.systemctl("stop", serviceName); err != nil {
 			return err
 		}
@@ -721,7 +843,11 @@ func (a *App) rollback() error {
 	}
 	_ = os.Remove(a.binaryPath() + ".failed")
 	_ = os.RemoveAll(filepath.Join(a.appDir(), "ui.failed"))
-	if a.opts.GOOS == "linux" {
+	if a.isTermux() {
+		if err := a.termuxServiceCommand("start"); err != nil {
+			return err
+		}
+	} else if a.opts.GOOS == "linux" {
 		if err := a.systemctl("start", serviceName); err != nil {
 			return err
 		}
@@ -731,7 +857,16 @@ func (a *App) rollback() error {
 }
 
 func (a *App) uninstall(purge bool) error {
-	if a.opts.GOOS == "linux" {
+	if a.isTermux() {
+		if _, err := exec.LookPath("sv"); err == nil {
+			_ = a.runTermuxCommand("sv", "down", "toolsmith")
+		}
+		if _, err := exec.LookPath("sv-disable"); err == nil {
+			_ = a.runTermuxCommand("sv-disable", "toolsmith")
+		}
+		_ = os.RemoveAll(a.termuxServiceDir())
+		_ = os.RemoveAll(a.termuxLogDir())
+	} else if a.opts.GOOS == "linux" {
 		_ = a.systemctl("disable", "--now", serviceName)
 		_ = os.Remove(a.unitPath())
 		_ = a.systemctl("daemon-reload")

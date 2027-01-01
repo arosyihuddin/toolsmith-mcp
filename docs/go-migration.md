@@ -6,8 +6,13 @@ removed. `src/ui/` remains as the internal SvelteKit SPA and is built separately
 to `dist/ui/`. The Go server is the only backend runtime; the `eval` tool uses
 a bundled Bun child process for JavaScript (never Node). Release archives bundle
 Bun 1.4.0, ast-grep 0.51.4, and GitHub CLI 2.108.0 for Linux, Windows and
-macOS; Android installs Bun and `gh` from Termux packages. ast-grep is attempted
-through Termux package repositories and is unavailable if no package is offered.
+macOS; Android installs Bun and `gh` from Termux packages. Android/Termux uses
+`termux-services`/runit for the Go server when available; the installer attempts
+`pkg install termux-services` and registers `$PREFIX/var/service/toolsmith`.
+If package installation fails, binary installation still succeeds with explicit
+manual-start instructions; the service scripts remain in place so they can be
+enabled after installing the package later. ast-grep is attempted through Termux package
+repositories and is unavailable if no package is offered.
 
 The Go backend registers 72 native tools and includes the MCP HTTP handler,
 control-plane, terminal PTY, Server Mode and Go CLI/release packaging. This does
@@ -256,13 +261,13 @@ Checklist implementasi:
 - [x] Self-update mengambil GitHub latest stable release, memilih asset sesuai OS/arsitektur, memverifikasi entri SHA-256 tepat di `SHA256SUMS`, lalu menolak checksum hilang, duplikat, invalid, atau mismatch sebelum mengekstrak/menjalankan binary.
 - [x] Ekstraksi archive menolak path traversal, symlink, dan tipe entry tidak didukung; release metadata/tag/version divalidasi.
 - [x] Update mempertahankan config/data, menyimpan binary/UI/release metadata sebelumnya, mengganti binary secara atomic, dan menyediakan `toolsmith rollback`.
-- [x] Installer Linux membuat `~/.toolsmith/{app,bin,config,data}`, symlink `~/.local/bin/toolsmith`, dan systemd user unit `toolsmith.service`; Windows membuat launcher `.cmd` dan macOS membuat symlink user-bin. Windows/macOS install/update/rollback/uninstall tidak memerlukan systemd dan tidak mendaftarkan background service.
+- [x] Installer Linux membuat `~/.toolsmith/{app,bin,config,data}`, symlink `~/.local/bin/toolsmith`, dan systemd user unit `toolsmith.service`; Android/Termux membuat `$PREFIX/var/service/toolsmith/run` dan `log/run`, lalu menjalankan `sv-enable toolsmith` agar auto-start serta `sv up toolsmith`. CLI `start`/`stop`/`restart`/`status`/`logs` memakai `sv` dan log `tail` di `$PREFIX/var/log/sv/toolsmith/current`; uninstall menonaktifkan dan menghapus service/log. Installer mencoba `pkg install termux-services`; kegagalan package hanya memberi instruksi manual dan tidak membatalkan pemasangan binary. Windows membuat launcher `.cmd` dan macOS membuat symlink user-bin; keduanya tidak mendaftarkan background service.
 - [x] Go config loader membaca YAML yang kompatibel dengan field konfigurasi utama dan mempertahankan prioritas environment variable di atas file.
 - [x] Release packaging cross-compile `linux/amd64`, `linux/arm64`, `android/arm64`, `windows/amd64`, `darwin/arm64`, dan `darwin/amd64`; tiap archive berisi binary native (Windows `.exe`), static UI, release metadata, license/notice. Bun 1.4.0, ast-grep 0.51.4, dan GitHub CLI 2.108.0 ikut dibundel pada Linux/Windows/macOS; Android memakai paket Bun dan gh Termux yang dipasang otomatis. ast-grep dicoba melalui `pkg install ast-grep`, tetapi paket tersebut belum ada pada indeks Termux main yang diverifikasi saat ini. GitHub workflow menyertakan ydotool bundle hanya pada dua archive Linux.
 - [x] Bundle ast-grep 0.51.4 and GitHub CLI 2.108.0 in desktop release archives; installer copies them to the Toolsmith bin directory and exposes `ast-grep`/`gh` on user PATH. GitHub auth is one-time via `gh auth login`, with explicit unauthenticated `auth_status` response. Termux installs `gh` from `pkg`; ast-grep is best-effort because the package is absent from the verified Termux main index.
 - [x] GitHub Actions release workflow meng-cross-compile enam target dan mengunggah archive plus satu `SHA256SUMS`; workflow hanya berjalan saat tag `v*` dipush. Pekerjaan lokal fase ini tidak membuat tag atau publish release.
-- [x] Unit tests untuk checksum valid/mismatch, path traversal, update terhadap fake local release, preservasi config/data, backup UI/binary, rollback, dan YAML config.
-- [ ] Uji clean install dan update pada host Linux/systemd nyata serta Android runtime. Cross-compile Android bukan klaim bahwa systemd installer mendukung Android.
+- [x] Unit tests untuk checksum valid/mismatch, path traversal, update terhadap fake local release, preservasi config/data, backup UI/binary, rollback, YAML config, dan simulasi Termux (`PREFIX`/`HOME` sementara serta `pkg`/`sv`/`sv-enable` palsu), termasuk fallback ketika `pkg install termux-services` gagal.
+- [ ] Uji clean install/update dan lifecycle service pada perangkat Android/Termux nyata; simulasi dan cross-compile Android bukan pengganti runtime acceptance test.
 - [ ] Lengkapi parity CLI: nightly channel/fallback main, `setup-input`/ydotool daemon setup, `setup-token`, `reset-password`, legacy `.env` migration, dan interaksi desktop input optional.
 - [ ] Rehearse rollback terhadap instalasi disposable yang menjalankan service, termasuk kegagalan service start sesudah update.
 - [ ] Jalankan acceptance suite Go dan observability gate sebelum deployment production.
@@ -279,7 +284,9 @@ toolsmith uninstall              # mempertahankan config dan data
 toolsmith uninstall --purge      # menghapus seluruh ~/.toolsmith
 ```
 
-`install.sh` tetap bootstrap Linux/systemd: menginisialisasi user manager/lingering, mengunduh archive target, memverifikasi `SHA256SUMS`, lalu menyerahkan instalasi ke `toolsmith install --bundle`. Pada Windows/macOS, pengguna mengunduh archive yang cocok, mengekstrak, lalu menjalankan `toolsmith.exe install --bundle .` atau `./toolsmith install --bundle .`; `update` dapat mengambil stable release, tetapi proses server harus dihentikan/dijalankan ulang manual. CLI `start`/`stop`/`restart`/`logs` dan service otomatis hanya tersedia di Linux/systemd. Android/arm64 tetap target build/package, bukan target installer desktop.
+`install.sh` tetap bootstrap Linux/systemd: menginisialisasi user manager/lingering, mengunduh archive target, memverifikasi `SHA256SUMS`, lalu menyerahkan instalasi ke `toolsmith install --bundle`. Android/Termux memakai `termux-services`: service runit ada di `$PREFIX/var/service/toolsmith`, perintah lifecycle memakai `sv`, dan log dibaca dari `$PREFIX/var/log/sv/toolsmith/current`. Jika `termux-services` belum ada, installer mencoba memasangnya dan memulai `service-daemon` bila belum aktif; bila gagal, binary dan service scripts tetap terpasang serta CLI memberi instruksi manual (`pkg install termux-services && service-daemon start && sv-enable toolsmith`). Pada Windows/macOS, pengguna mengunduh archive yang cocok, mengekstrak, lalu menjalankan `toolsmith.exe install --bundle .` atau `./toolsmith install --bundle .`; proses server harus dihentikan/dijalankan ulang manual.
+
+**Termux services:** Setelah `pkg install termux-services`, restart shell/Termux bila daemon service belum aktif. Service memakai runit dengan `run` foreground dan logger `svlogger`; `sv-enable toolsmith` menghapus marker `down` dan memulai service. CLI menggunakan `SVDIR=$PREFIX/var/service` secara eksplisit.
 
 **Rollback:** `toolsmith update` menyimpan binary lama sebagai `~/.toolsmith/bin/toolsmith-go.previous`, UI lama sebagai `~/.toolsmith/app/ui.previous`, dan metadata lama sebagai `release.json.previous`. `toolsmith rollback` menghentikan user service, memulihkan ketiganya, lalu memulai service. Config dan SQLite data tidak dipindahkan atau dimigrasikan oleh updater. Simpan backup eksternal sebelum cutover; jangan menganggap rollback binary dapat membatalkan perubahan skema/data yang dilakukan versi baru.
 

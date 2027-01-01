@@ -479,3 +479,134 @@ if [ "$1" = install ]; then /bin/ln -sf /bin/true "` + binaryPath + `"; fi
 		t.Fatalf("Termux gh package was not installed: %v", err)
 	}
 }
+
+func TestTermuxInstallServiceCommandsAndUninstall(t *testing.T) {
+	root := t.TempDir()
+	prefix := filepath.Join(root, "prefix")
+	home := filepath.Join(root, "home")
+	bin := filepath.Join(root, "fake-bin")
+	calls := filepath.Join(root, "calls.log")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("PREFIX", prefix)
+	t.Setenv("HOME", home)
+	t.Setenv("TOOLSMITH_TEST_LOG", calls)
+	mock := filepath.Join(bin, "mock-service-tool")
+	body := "#!/bin/sh\nname=${0##*/}\nprintf '%s %s SVDIR=%s LOGDIR=%s\\n' \"$name\" \"$*\" \"$SVDIR\" \"$LOGDIR\" >> \"$TOOLSMITH_TEST_LOG\"\n"
+	if err := os.WriteFile(mock, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pkg := "#!/bin/sh\nprintf 'pkg %s\\n' \"$*\" >> \"$TOOLSMITH_TEST_LOG\"\nfor name in sv sv-enable sv-disable tail service-daemon; do /bin/ln -sf \"$TOOLSMITH_TEST_BIN/mock-service-tool\" \"$TOOLSMITH_TEST_BIN/$name\"; done\nmkdir -p \"$PREFIX/share/termux-services\"\nprintf '#!/bin/sh\\n' > \"$PREFIX/share/termux-services/svlogger\"\n"
+	t.Setenv("TOOLSMITH_TEST_BIN", bin)
+	if err := os.WriteFile(filepath.Join(bin, "pkg"), []byte(pkg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bundle := t.TempDir()
+	for name, content := range map[string]string{"toolsmith": "android-binary", "bun": "bun", "gh": "gh", "ast-grep": "ast-grep", "release.json": `{"version":"0.13.7","commit":"abcdef123456","ref":"v0.13.7"}`} {
+		if err := os.WriteFile(filepath.Join(bundle, name), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "ui"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "ui", "index.html"), []byte("ui"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "android", GOARCH: "arm64", Prefix: prefix})
+	if err := app.installBundle(bundle); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{filepath.Join(app.termuxServiceDir(), "run"), filepath.Join(app.termuxServiceDir(), "log", "run")} {
+		if info, err := os.Stat(file); err != nil || info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("service script %s missing/not executable: %v", file, err)
+		}
+	}
+	logRun, err := os.ReadFile(filepath.Join(app.termuxServiceDir(), "log", "run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logRun), filepath.Join(prefix, "share", "termux-services", "svlogger")) {
+		t.Fatalf("unexpected logger run script: %s", logRun)
+	}
+	run, err := os.ReadFile(filepath.Join(app.termuxServiceDir(), "run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"TOOLSMITH_CONFIG=", "TOOLSMITH_DATA_DIR=", "exec '" + app.binaryPath() + "'"} {
+		if !strings.Contains(string(run), want) {
+			t.Errorf("run script missing %q: %s", want, run)
+		}
+	}
+	for _, command := range []string{"start", "stop", "restart", "status", "logs"} {
+		if err := app.serviceCommand(command); err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+	}
+	callsData, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"pkg install -y termux-services", "service-daemon start", "sv-enable toolsmith", "sv up toolsmith", "sv down toolsmith", "sv restart toolsmith", "sv status toolsmith", "tail -n 100 -F " + app.termuxLogDir() + "/current", "SVDIR=" + filepath.Join(prefix, "var", "service"), "LOGDIR=" + filepath.Join(prefix, "var", "log")} {
+		if !strings.Contains(string(callsData), want) {
+			t.Errorf("service calls missing %q: %s", want, callsData)
+		}
+	}
+	if err := app.uninstall(false); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{app.termuxServiceDir(), app.termuxLogDir()} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("uninstall left %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(app.configFile()); err != nil {
+		t.Errorf("uninstall should preserve config: %v", err)
+	}
+}
+
+func TestTermuxInstallFallsBackWhenTermuxServicesUnavailable(t *testing.T) {
+	root := t.TempDir()
+	prefix := filepath.Join(root, "prefix")
+	home := filepath.Join(root, "home")
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("PREFIX", prefix)
+	if err := os.WriteFile(filepath.Join(bin, "pkg"), []byte("#!/bin/sh\nexit 42\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bundle := t.TempDir()
+	for name, content := range map[string]string{"toolsmith": "android-binary", "bun": "bun", "gh": "gh", "ast-grep": "ast-grep", "release.json": `{"version":"0.13.7","commit":"abcdef123456","ref":"v0.13.7"}`} {
+		if err := os.WriteFile(filepath.Join(bundle, name), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "ui"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "ui", "index.html"), []byte("ui"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "android", GOARCH: "arm64", Prefix: prefix, Stdout: &stdout, Stderr: &stderr})
+	if err := app.installBundle(bundle); err != nil {
+		t.Fatalf("binary install must survive service package failure: %v", err)
+	}
+	if _, err := os.Stat(app.binaryPath()); err != nil {
+		t.Fatalf("binary missing after fallback: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(app.termuxServiceDir(), "run")); err != nil {
+		t.Fatalf("service script should be ready for later manual enable: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "service-daemon start") || !strings.Contains(stderr.String(), "pkg install termux-services") || !strings.Contains(stderr.String(), app.binaryPath()) {
+		t.Fatalf("manual fallback instructions missing: %s", stderr.String())
+	}
+	if err := app.serviceCommand("start"); err == nil || !strings.Contains(err.Error(), "pkg install termux-services") {
+		t.Fatalf("expected actionable service unavailable error, got %v", err)
+	}
+}

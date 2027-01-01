@@ -30,8 +30,13 @@ func newDashboardEndpoint(store *database.Store, policy *controlplane.Manager, r
 }
 
 func (h *dashboardEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	allow := http.MethodGet
+	if path == "/api/projects" {
+		allow = "GET, POST"
+	}
+	if r.Method != http.MethodGet && !(r.Method == http.MethodPost && path == "/api/projects") {
+		w.Header().Set("Allow", allow)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -45,10 +50,16 @@ func (h *dashboardEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := strings.TrimSuffix(r.URL.Path, "/")
 	switch path {
 	case "/api/projects":
+		if r.Method == http.MethodPost {
+			serveProjectCreate(w, r, h.store.DB())
+			return
+		}
 		h.projects(w, r)
+		return
+	case "/api/folders":
+		serveFolders(w, r, h.store.DB())
 		return
 	case "/api/logs":
 		h.logs(w, r)

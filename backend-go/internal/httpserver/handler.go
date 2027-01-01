@@ -150,6 +150,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 			mux.Handle("/api/dashboard", dashboardAPI)
 			mux.Handle("/api/projects", dashboardAPI)
 			mux.Handle("/api/logs", dashboardAPI)
+			mux.Handle("/api/folders", dashboardAPI)
 		}
 	}
 	mux.Handle("/browser/ws", browserManager)

@@ -11,10 +11,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 	coremcp "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/mcp"
 )
 
@@ -23,23 +25,15 @@ type dashboardEndpoint struct {
 	policy   *controlplane.Manager
 	registry *coremcp.Registry
 	token    string
+	bus      *events.Bus
 }
 
-func newDashboardEndpoint(store *database.Store, policy *controlplane.Manager, registry *coremcp.Registry, token string) http.Handler {
-	return &dashboardEndpoint{store: store, policy: policy, registry: registry, token: strings.TrimSpace(token)}
+func newDashboardEndpoint(store *database.Store, policy *controlplane.Manager, registry *coremcp.Registry, token string, bus *events.Bus) http.Handler {
+	return &dashboardEndpoint{store: store, policy: policy, registry: registry, token: strings.TrimSpace(token), bus: bus}
 }
 
 func (h *dashboardEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")
-	allow := http.MethodGet
-	if path == "/api/projects" {
-		allow = "GET, POST"
-	}
-	if r.Method != http.MethodGet && !(r.Method == http.MethodPost && path == "/api/projects") {
-		w.Header().Set("Allow", allow)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	if h.token == "" {
 		http.Error(w, "API token is not configured", http.StatusServiceUnavailable)
 		return
@@ -50,12 +44,27 @@ func (h *dashboardEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if id, ok := strings.CutPrefix(path, "/api/shortcuts"); ok {
+		serveShortcuts(w, r, h.store.DB(), strings.TrimPrefix(id, "/"))
+		return
+	}
+	if path == "/api/projects" && r.Method == http.MethodPost {
+		serveProjectCreate(w, r, h.store.DB())
+		if h.bus != nil {
+			h.bus.PublishDashboard(events.DashboardEvent{Type: "project.updated", Data: map[string]any{}})
+		}
+		return
+	}
+	if r.Method != http.MethodGet {
+		allow := http.MethodGet
+		if path == "/api/projects" {
+			allow = "GET, POST"
+		}
+		methodNotAllowed(w, allow)
+		return
+	}
 	switch path {
 	case "/api/projects":
-		if r.Method == http.MethodPost {
-			serveProjectCreate(w, r, h.store.DB())
-			return
-		}
 		h.projects(w, r)
 		return
 	case "/api/folders":
@@ -64,10 +73,13 @@ func (h *dashboardEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/logs":
 		h.logs(w, r)
 		return
+	case "/api/mcp/connections":
+		serveConnections(w, r, h.store.DB())
+		return
 	}
 
 	tools := h.registry.List()
-	riskCounts := map[string]int{}
+	riskCounts := map[string]int{"low": 0, "medium": 0, "high": 0, "isolated": 0}
 	for _, tool := range tools {
 		risk := tool.Risk
 		if risk == "" {
@@ -91,10 +103,26 @@ func (h *dashboardEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
+	httpHost := os.Getenv("MCP_HTTP_HOST")
+	if httpHost == "" {
+		httpHost = "127.0.0.1"
+	}
+	httpPort, _ := strconv.Atoi(os.Getenv("MCP_HTTP_PORT"))
+	if httpPort <= 0 {
+		httpPort = 48765
+	}
+	httpPath := os.Getenv("MCP_HTTP_PATH")
+	if httpPath == "" {
+		httpPath = "/mcp"
+	}
+	transport := os.Getenv("MCP_TRANSPORT")
+	if transport == "" {
+		transport = "http"
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"host": map[string]any{
 			"system":  dashboardSystemTelemetry(),
-			"service": map[string]any{"transport": "http", "httpPort": os.Getenv("MCP_HTTP_PORT")},
+			"service": map[string]any{"version": serviceVersion(), "transport": transport, "httpHost": httpHost, "httpPort": httpPort, "httpPath": httpPath},
 		},
 		"toolCount":      len(tools),
 		"toolRiskCounts": riskCounts,
@@ -103,6 +131,41 @@ func (h *dashboardEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type dashboardStaticTelemetry struct{ osInfo, disk, display, runtime, desktop, network map[string]any }
+
+var dashboardStaticCache struct {
+	sync.Mutex
+	at    time.Time
+	value dashboardStaticTelemetry
+}
+
+func staticDashboardTelemetry() dashboardStaticTelemetry {
+	dashboardStaticCache.Lock()
+	defer dashboardStaticCache.Unlock()
+	if time.Since(dashboardStaticCache.at) < 60*time.Second && dashboardStaticCache.at.After(time.Time{}) {
+		return dashboardStaticCache.value
+	}
+	platform, arch := nodeNames()
+	osInfo := map[string]any{"platform": platform, "architecture": arch}
+	if release, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
+		osInfo["kernel"] = strings.TrimSpace(string(release))
+	}
+	if host, err := os.Hostname(); err == nil {
+		osInfo["hostname"] = host
+	}
+	if data, err := os.ReadFile("/etc/os-release"); err == nil {
+		keys := map[string]string{"NAME": "distribution", "ID": "distribution_id", "VERSION_ID": "version", "PRETTY_NAME": "pretty_name", "VERSION_CODENAME": "codename"}
+		for _, line := range strings.Split(string(data), "\n") {
+			if key, value, ok := strings.Cut(line, "="); ok && keys[key] != "" {
+				osInfo[keys[key]] = strings.Trim(value, "\"")
+			}
+		}
+	}
+	value := dashboardStaticTelemetry{osInfo: osInfo, disk: diskTelemetry(), display: map[string]any{"display": os.Getenv("DISPLAY"), "wayland_display": os.Getenv("WAYLAND_DISPLAY"), "session_type": os.Getenv("XDG_SESSION_TYPE")}, runtime: toolVersions(), desktop: map[string]any{"environment": os.Getenv("XDG_CURRENT_DESKTOP"), "display_server": os.Getenv("XDG_SESSION_TYPE")}, network: networkTelemetry()}
+	dashboardStaticCache.value = value
+	dashboardStaticCache.at = time.Now()
+	return value
+}
 func dashboardSystemTelemetry() map[string]any {
 	mem := map[string]uint64{}
 	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
@@ -124,7 +187,7 @@ func dashboardSystemTelemetry() map[string]any {
 	if total > 0 {
 		usage = float64(used) * 100 / float64(total)
 	}
-	cpu := map[string]any{"logical_cores": runtime.NumCPU()}
+	cpu := map[string]any{"logical_cores": runtime.NumCPU(), "model": cpuModelName()}
 	if first, ok := readCPUTicks(); ok {
 		time.Sleep(100 * time.Millisecond)
 		if second, ok := readCPUTicks(); ok && second.total > first.total {
@@ -143,18 +206,6 @@ func dashboardSystemTelemetry() map[string]any {
 			cpu["load_average"] = values
 		}
 	}
-	var osInfo = map[string]any{"platform": runtime.GOOS, "architecture": runtime.GOARCH}
-	if host, err := os.Hostname(); err == nil {
-		osInfo["hostname"] = host
-	}
-	if data, err := os.ReadFile("/etc/os-release"); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.HasPrefix(line, "PRETTY_NAME=") {
-				osInfo["pretty_name"] = strings.Trim(strings.TrimPrefix(line, "PRETTY_NAME="), "\"")
-				break
-			}
-		}
-	}
 	var uptime any
 	if data, err := os.ReadFile("/proc/uptime"); err == nil {
 		if fields := strings.Fields(string(data)); len(fields) > 0 {
@@ -163,8 +214,8 @@ func dashboardSystemTelemetry() map[string]any {
 			}
 		}
 	}
-	desktop := map[string]any{"environment": os.Getenv("XDG_CURRENT_DESKTOP"), "display_server": os.Getenv("XDG_SESSION_TYPE")}
-	return map[string]any{"os": osInfo, "desktop": desktop, "cpu": cpu, "memory": map[string]any{"used_bytes": used, "total_bytes": total, "usage_percent": usage}, "runtime": map[string]any{"go": runtime.Version()}, "uptime_seconds": uptime}
+	cached := staticDashboardTelemetry()
+	return map[string]any{"os": cached.osInfo, "cpu": cpu, "memory": map[string]any{"used_bytes": used, "total_bytes": total, "usage_percent": usage}, "gpu": gpuTelemetry(), "disk": cached.disk, "desktop": cached.desktop, "display": cached.display, "runtime": cached.runtime, "network": cached.network, "uptime_seconds": uptime}
 }
 
 func writeDashboardError(w http.ResponseWriter, status int, message string) {
@@ -335,37 +386,38 @@ func (h *dashboardEndpoint) projects(w http.ResponseWriter, r *http.Request) {
 
 func (h *dashboardEndpoint) logs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	page, _ := strconv.Atoi(q.Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
-	if pageSize < 1 {
-		pageSize, _ = strconv.Atoi(q.Get("limit"))
-	}
-	if pageSize < 1 {
-		pageSize = 50
-	}
-	if pageSize > 200 {
-		pageSize = 200
-	}
-	status, query := strings.TrimSpace(q.Get("status")), strings.TrimSpace(q.Get("q"))
+	// Without ?page= this is the older "newest calls" form: {logs} only.
+	paged := q.Has("page")
+	page := positiveInt(q.Get("page"), 1)
+	pageSize := min(positiveInt(q.Get("pageSize"), 50), 200)
 	where := []string{"1=1"}
 	args := []any{}
-	if status != "" && status != "all" {
-		where = append(where, "status=?")
-		args = append(args, status)
-	}
-	if query != "" {
-		where = append(where, "(tool_name LIKE ? OR arguments LIKE ? OR result LIKE ? OR error LIKE ?)")
-		like := "%" + query + "%"
-		args = append(args, like, like, like, like)
+	if paged {
+		switch status := q.Get("status"); status {
+		case "waiting_approval", "running", "success", "error":
+			where = append(where, "status=?")
+			args = append(args, status)
+		}
+		query := []rune(strings.TrimSpace(q.Get("q")))
+		if len(query) > 200 {
+			query = query[:200]
+		}
+		if len(query) > 0 {
+			where = append(where, `(tool_name LIKE ? ESCAPE '\' OR session_id LIKE ? ESCAPE '\' OR request_id LIKE ? ESCAPE '\')`)
+			like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(string(query)) + "%"
+			args = append(args, like, like, like)
+		}
 	}
 	clause := strings.Join(where, " AND ")
 	var total int
 	if err := h.store.DB().QueryRowContext(r.Context(), "SELECT count(*) FROM tool_call_logs WHERE "+clause, args...).Scan(&total); err != nil {
 		http.Error(w, `{"error":"logs unavailable"}`, http.StatusServiceUnavailable)
 		return
+	}
+	pages := max(1, (total+pageSize-1)/pageSize)
+	page = min(page, pages)
+	if !paged {
+		page, pageSize = 1, min(positiveInt(q.Get("limit"), 100), 100_000)
 	}
 	rows, err := h.store.DB().QueryContext(r.Context(), "SELECT id,timestamp,request_id,session_id,tool_name,status,approval,duration_ms,arguments,result,error FROM tool_call_logs WHERE "+clause+" ORDER BY timestamp DESC,id DESC LIMIT ? OFFSET ?", append(args, pageSize, (page-1)*pageSize)...)
 	if err != nil {
@@ -387,7 +439,10 @@ func (h *dashboardEndpoint) logs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"logs unavailable"}`, http.StatusServiceUnavailable)
 		return
 	}
-	pages := (total + pageSize - 1) / pageSize
+	if !paged {
+		writeDashboardJSON(w, map[string]any{"logs": logs})
+		return
+	}
 	writeDashboardJSON(w, map[string]any{"logs": logs, "total": total, "page": page, "pageSize": pageSize, "pages": pages})
 }
 
@@ -424,4 +479,16 @@ func readCPUTicks() (cpuTicks, bool) {
 		return out, true
 	}
 	return cpuTicks{}, false
+}
+
+func cpuModelName() any {
+	data, err := os.ReadFile("/proc/cpuinfo")
+	if err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if key, value, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(key) == "model name" {
+				return strings.TrimSpace(value)
+			}
+		}
+	}
+	return nil
 }

@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/managedprocess"
 	"github.com/creack/pty"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -51,6 +53,7 @@ type record struct {
 	exited       chan struct{}
 	closed       bool
 	ownerID      string
+	managed      *managedprocess.Handle
 }
 type socket struct {
 	conn *websocket.Conn
@@ -83,11 +86,12 @@ type Manager struct {
 	upgrader websocket.Upgrader
 	db       *sql.DB
 	ownerID  string
+	bus      *events.Bus
 }
 
 func NewManager(token string) *Manager { return NewManagerWithDB(token, nil) }
 
-func NewManagerWithDB(token string, db *sql.DB) *Manager {
+func NewManagerWithDB(token string, db *sql.DB, buses ...*events.Bus) *Manager {
 	root := os.Getenv("TOOLSMITH_TERMINAL_ROOT")
 	if root == "" {
 		if u, err := user.Current(); err == nil {
@@ -108,6 +112,9 @@ func NewManagerWithDB(token string, db *sql.DB) *Manager {
 	}
 	digest := sha256.Sum256([]byte(token))
 	m := &Manager{items: map[string]*record{}, root: root, token: token, idle: idle, stop: make(chan struct{}), db: db, ownerID: hex.EncodeToString(digest[:]), upgrader: websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: func(*http.Request) bool { return true }}}
+	if len(buses) > 0 {
+		m.bus = buses[0]
+	}
 	m.restoreHistory()
 	if idle > 0 {
 		go m.reapIdle()
@@ -149,22 +156,27 @@ func (m *Manager) persist(r *record) {
 	if m.db == nil || r == nil {
 		return
 	}
+	m.mu.RLock()
+	status, updatedAt, id, ownerID, output := r.Status, r.UpdatedAt, r.ID, r.ownerID, r.output
 	var exit any
 	if r.ExitCode != nil {
 		exit = *r.ExitCode
 	}
-	_, _ = m.db.Exec(`UPDATE terminal_sessions SET status=?,updated_at=?,exit_code=?,output=? WHERE id=? AND owner_id=?`, r.Status, r.UpdatedAt.UTC().Format(time.RFC3339Nano), exit, r.output, r.ID, r.ownerID)
+	m.mu.RUnlock()
+	_, _ = m.db.Exec(`UPDATE terminal_sessions SET status=?,updated_at=?,exit_code=?,output=? WHERE id=? AND owner_id=?`, status, updatedAt.UTC().Format(time.RFC3339Nano), exit, output, id, ownerID)
 }
-
 func (m *Manager) persistSnapshot(r *record) {
 	if m.db == nil || r == nil {
 		return
 	}
+	m.mu.RLock()
+	id, ownerID, title, cwd, scope, workspaceRoot, status, createdAt, updatedAt, output := r.ID, r.ownerID, r.Title, r.CWD, r.Scope, r.WorkspaceRoot, r.Status, r.CreatedAt, r.UpdatedAt, r.output
 	var exit any
 	if r.ExitCode != nil {
 		exit = *r.ExitCode
 	}
-	_, _ = m.db.Exec(`INSERT OR REPLACE INTO terminal_sessions(id,owner_id,title,cwd,scope,workspace_root,status,created_at,updated_at,exit_code,output) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, r.ID, r.ownerID, r.Title, r.CWD, r.Scope, nullableTerminalRoot(r.WorkspaceRoot), r.Status, r.CreatedAt.UTC().Format(time.RFC3339Nano), r.UpdatedAt.UTC().Format(time.RFC3339Nano), exit, r.output)
+	m.mu.RUnlock()
+	_, _ = m.db.Exec(`INSERT OR REPLACE INTO terminal_sessions(id,owner_id,title,cwd,scope,workspace_root,status,created_at,updated_at,exit_code,output) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, ownerID, title, cwd, scope, nullableTerminalRoot(workspaceRoot), status, createdAt.UTC().Format(time.RFC3339Nano), updatedAt.UTC().Format(time.RFC3339Nano), exit, output)
 }
 
 func (m *Manager) reapIdle() {
@@ -294,6 +306,7 @@ func (m *Manager) Create(cwd, title, scope, workspaceRoot string) (Info, error) 
 	}
 	now := time.Now().UTC()
 	r := &record{Info: Info{ID: uuid.NewString(), Title: title, CWD: target, Scope: scope, WorkspaceRoot: root, Status: "running", CreatedAt: now, UpdatedAt: now}, cmd: cmd, file: file, clients: map[*socket]bool{}, done: make(chan struct{}), exited: make(chan struct{}), ownerID: m.ownerID}
+	r.managed = managedprocess.Register(m.bus, cmd.Process.Pid, "terminal", title, target)
 	if m.db != nil {
 		_, err = m.db.Exec(`INSERT INTO terminal_sessions(id,owner_id,title,cwd,scope,workspace_root,status,created_at,updated_at,output) VALUES(?,?,?,?,?,?,?,?,?,?)`, r.ID, m.ownerID, r.Title, r.CWD, r.Scope, nullableTerminalRoot(r.WorkspaceRoot), r.Status, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), "")
 		if err != nil {
@@ -393,7 +406,9 @@ func (m *Manager) Dispose(id string) bool {
 		}
 	}
 	if running {
-		_ = syscall.Kill(-r.cmd.Process.Pid, syscall.SIGTERM)
+		if r.managed == nil || !managedprocess.Stop(r.managed.ID()) {
+			_ = syscall.Kill(-r.cmd.Process.Pid, syscall.SIGTERM)
+		}
 	}
 	if m.db != nil {
 		_, _ = m.db.Exec(`DELETE FROM terminal_sessions WHERE id=? AND owner_id=?`, id, r.ownerID)
@@ -417,6 +432,21 @@ func (m *Manager) Dispose(id string) bool {
 		}()
 	}
 	return true
+}
+func (m *Manager) DisposeByProcessID(processID string) bool {
+	m.mu.RLock()
+	id := ""
+	for key, r := range m.items {
+		if r.managed != nil && r.managed.ID() == processID {
+			id = key
+			break
+		}
+	}
+	m.mu.RUnlock()
+	if id == "" {
+		return false
+	}
+	return m.Dispose(id)
 }
 func (m *Manager) DisposeAll() {
 	m.mu.Lock()
@@ -499,6 +529,9 @@ func (m *Manager) broadcast(r *record, data string) {
 func (m *Manager) wait(r *record) {
 	defer close(r.done)
 	err := r.cmd.Wait()
+	if r.managed != nil {
+		r.managed.Finish(err)
+	}
 	close(r.exited)
 	code := 0
 	if err != nil {
@@ -692,4 +725,21 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// ProcessSnapshots exposes the terminal sessions that are owned by Toolsmith's
+// managed-process inventory without changing the public terminal API payload.
+func (m *Manager) ProcessSnapshots() []map[string]any {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := make([]map[string]any, 0, len(m.items))
+	for _, r := range m.items {
+		pid := 0
+		if r.cmd != nil && r.cmd.Process != nil {
+			pid = r.cmd.Process.Pid
+		}
+		status := r.Status
+		items = append(items, map[string]any{"id": r.ID, "pid": pid, "source": "terminal", "kind": "terminal", "label": r.Title, "cwd": r.CWD, "status": status, "startedAt": r.CreatedAt.UTC().Format(time.RFC3339Nano), "stoppable": status == "running"})
+	}
+	return items
 }

@@ -555,7 +555,7 @@ func TestConsoleProjectDetailAPIContract(t *testing.T) {
 	if got := request(http.MethodGet, "/api/projects/99999999-9999-4999-8999-999999999999", "console-instance-token").Code; got != http.StatusNotFound {
 		t.Fatalf("missing project status=%d", got)
 	}
-	if got := request(http.MethodPatch, "/api/projects/"+projectID, "console-instance-token").Code; got != http.StatusMethodNotAllowed {
+	if got := request(http.MethodPut, "/api/projects/"+projectID, "console-instance-token").Code; got != http.StatusMethodNotAllowed {
 		t.Fatalf("unsupported method status=%d", got)
 	}
 }

@@ -17,6 +17,17 @@ import (
 	"testing"
 )
 
+func TestNewUsesReleaseAPIURLFromEnvironment(t *testing.T) {
+	want := "http://127.0.0.1:12345/releases/latest"
+	t.Setenv("TOOLSMITH_RELEASE_API_URL", want)
+	if got := New(Options{}).opts.APIURL; got != want {
+		t.Fatalf("APIURL=%q, want %q", got, want)
+	}
+	if got := New(Options{APIURL: "http://127.0.0.1:54321/custom"}).opts.APIURL; got != "http://127.0.0.1:54321/custom" {
+		t.Fatalf("explicit APIURL was overridden: %q", got)
+	}
+}
+
 func TestVerifySHA256SUMS(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "asset.tar.gz")

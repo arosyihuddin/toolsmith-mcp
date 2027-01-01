@@ -20,6 +20,7 @@ import (
 	browserclient "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/browser"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/managedprocess"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/processutil"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/securefs"
 )
@@ -93,7 +94,11 @@ func RegisterCoreTools(config ToolConfig) (*Registry, error) {
 		toolName := name
 		if err := registry.Register(toolDefinitionByName(defs, toolName), func(ctx context.Context, args map[string]any) (any, error) {
 			args["__tool"] = toolName
-			return projectTool(ctx, config, args)
+			result, err := projectTool(ctx, config, args)
+			if err == nil && config.Bus != nil && (toolName == "project_summary" || toolName == "project_handoff" || toolName == "project_todo") {
+				config.Bus.PublishDashboard(events.DashboardEvent{Type: "project.updated", Data: map[string]any{"tool": toolName}})
+			}
+			return result, err
 		}); err != nil {
 			return nil, err
 		}
@@ -365,11 +370,18 @@ func bashTool(ctx context.Context, config ToolConfig, args map[string]any) (any,
 		return nil, fmt.Errorf("workdir bukan folder: %s", workdir)
 	}
 	shell, shellArgs := "/bin/sh", []string{"-lc", command}
+	if runtime.GOOS != "windows" {
+		if path, lookErr := exec.LookPath("bash"); lookErr == nil {
+			shell = path
+		}
+	}
 	if runtime.GOOS == "windows" {
 		shell, shellArgs = "cmd.exe", []string{"/C", command}
 	}
-	cmd := exec.Command(shell, shellArgs...)
+	scoped := processutil.InScope(shell, shellArgs, "Agent bash", os.Environ())
+	cmd := exec.Command(scoped.Command, scoped.Args...)
 	cmd.Dir = cwd
+	cmd.Env = scoped.Env
 	processutil.ConfigureGroup(cmd)
 	stdout, stderr := &cappedBuffer{limit: 50000}, &cappedBuffer{limit: 20000}
 	cmd.Stdout = stdout
@@ -377,8 +389,9 @@ func bashTool(ctx context.Context, config ToolConfig, args map[string]any) (any,
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	managed := managedprocess.Register(config.Bus, cmd.Process.Pid, "bash", "Shell command", cwd)
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() { waitErr := cmd.Wait(); managed.Finish(waitErr); done <- waitErr }()
 	timer := time.NewTimer(time.Duration(timeoutMS) * time.Millisecond)
 	defer timer.Stop()
 	timedOut := false

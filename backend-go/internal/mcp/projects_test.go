@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/brain"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
@@ -220,5 +221,32 @@ func TestProjectTodoToolJournalsAndExchangesBothDirections(t *testing.T) {
 	var replicaCount int
 	if err = replicaStore.DB().QueryRow("SELECT count(*) FROM project_todos WHERE project_id=? AND title IN ('Todo authored on replica','Todo authored on hub','Todo from handoff')", replicaProject).Scan(&replicaCount); err != nil || replicaCount != 3 {
 		t.Fatalf("replica did not apply all todos: count=%d err=%v", replicaCount, err)
+	}
+}
+
+func TestProjectMCPChangesPublishConsoleRefreshEvents(t *testing.T) {
+	ctx := context.Background()
+	store, err := database.OpenPath(ctx, filepath.Join(t.TempDir(), "project-events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	bus := events.New()
+	dashboard, stop := bus.SubscribeDashboard()
+	defer stop()
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: t.TempDir(), DB: store.DB(), Bus: bus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = registry.Call(ctx, "project_todo", map[string]any{"action": "add", "title": "refresh console"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-dashboard:
+		if event.Type != "project.updated" {
+			t.Fatalf("event type=%s", event.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("project.updated event was not published")
 	}
 }

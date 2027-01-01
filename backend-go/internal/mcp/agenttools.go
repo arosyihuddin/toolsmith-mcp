@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/managedprocess"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/processutil"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/securefs"
 	"github.com/google/uuid"
 	"io"
@@ -379,23 +381,38 @@ func evalTool(ctx context.Context, c ToolConfig, a map[string]any) (any, error) 
 	defer cancel()
 	var cmd *exec.Cmd
 	if lang == "python" {
-		cmd = exec.CommandContext(runCtx, "python3", "-c", code)
+		cmd = exec.Command("python3", "-c", code)
 	} else {
 		runtimePath, err := bunRuntimePath()
 		if err != nil {
 			return nil, err
 		}
-		cmd = exec.CommandContext(runCtx, runtimePath, "-e", code)
+		cmd = exec.Command(runtimePath, "-e", code)
 	}
+	commandName, args := cmd.Path, cmd.Args[1:]
+	scoped := processutil.InScope(commandName, args, "Agent code", os.Environ())
+	cmd = exec.Command(scoped.Command, scoped.Args...)
 	cmd.Dir = c.Workspace
+	cmd.Env = scoped.Env
+	processutil.ConfigureGroup(cmd)
 	out, stderr := &cappedBuffer{limit: 1_000_000}, &cappedBuffer{limit: 20_000}
 	cmd.Stdout = out
 	cmd.Stderr = stderr
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	if err := cmd.Start(); err != nil {
+		return nil, err
 	}
-	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+	managed := managedprocess.Register(c.Bus, cmd.Process.Pid, "eval", "Code execution", c.Workspace)
+	done := make(chan error, 1)
+	go func() { err := cmd.Wait(); managed.Finish(err); done <- err }()
+	var err error
+	select {
+	case err = <-done:
+	case <-runCtx.Done():
+		processutil.TerminateGroup(cmd.Process.Pid)
+		err = <-done
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("code execution timed out after %dms", ms)
 	}
 	codeNum := 0
@@ -896,13 +913,25 @@ func sudoTool(ctx context.Context, c ToolConfig, a map[string]any) (any, error) 
 	sudoArgs := append([]string{"-S", "-k", "-p", "", "--", executable}, args...)
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, "sudo", sudoArgs...)
+	cmd := exec.Command("sudo", sudoArgs...)
+	processutil.ConfigureGroup(cmd)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
 	cmd.Stdin = strings.NewReader(password + "\n")
 	out, errOut := &cappedBuffer{limit: 16_000}, &cappedBuffer{limit: 8_000}
 	cmd.Stdout = out
 	cmd.Stderr = errOut
-	err = cmd.Run()
+	if err = cmd.Start(); err != nil {
+		return nil, err
+	}
+	managed := managedprocess.Register(c.Bus, cmd.Process.Pid, "sudo", "Privileged command", "")
+	done := make(chan error, 1)
+	go func() { waitErr := cmd.Wait(); managed.Finish(waitErr); done <- waitErr }()
+	select {
+	case err = <-done:
+	case <-runCtx.Done():
+		processutil.TerminateGroup(cmd.Process.Pid)
+		err = <-done
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -963,6 +992,7 @@ type tunnelRecord struct {
 	Error     string   `json:"error,omitempty"`
 	Logs      []string `json:"logs"`
 	cmd       *exec.Cmd
+	managed   *managedprocess.Handle
 	mu        sync.Mutex
 }
 
@@ -974,7 +1004,11 @@ var tunnelState = struct {
 func tunnelSnapshot(t *tunnelRecord) map[string]any {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return map[string]any{"id": t.ID, "target": t.Target, "state": t.State, "createdAt": t.CreatedAt, "updatedAt": t.UpdatedAt, "publicUrl": t.PublicURL, "error": t.Error, "logs": append([]string{}, t.Logs...)}
+	pid := 0
+	if t.cmd != nil && t.cmd.Process != nil {
+		pid = t.cmd.Process.Pid
+	}
+	return map[string]any{"id": t.ID, "pid": pid, "target": t.Target, "state": t.State, "createdAt": t.CreatedAt, "updatedAt": t.UpdatedAt, "publicUrl": t.PublicURL, "error": t.Error, "logs": append([]string{}, t.Logs...)}
 }
 func tunnelTool(ctx context.Context, c ToolConfig, name string, a map[string]any) (any, error) {
 	tunnelState.Lock()
@@ -999,9 +1033,13 @@ func tunnelTool(ctx context.Context, c ToolConfig, name string, a map[string]any
 			return nil, fmt.Errorf("tunnel not found")
 		}
 		if t.cmd != nil && t.cmd.Process != nil {
-			_ = t.cmd.Process.Signal(os.Interrupt)
 			t.State = "stopping"
 			t.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			if t.managed != nil {
+				managedprocess.Stop(t.managed.ID())
+			} else {
+				_ = t.cmd.Process.Signal(os.Interrupt)
+			}
 		}
 		return map[string]any{"tunnel": tunnelSnapshot(t)}, nil
 	case "tunnel_start":
@@ -1020,6 +1058,7 @@ func tunnelTool(ctx context.Context, c ToolConfig, name string, a map[string]any
 			return nil, fmt.Errorf("cloudflared is not installed")
 		}
 		cmd := exec.CommandContext(context.Background(), binary, "tunnel", "--no-autoupdate", "--url", target)
+		processutil.ConfigureGroup(cmd)
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			return nil, err
@@ -1033,6 +1072,7 @@ func tunnelTool(ctx context.Context, c ToolConfig, name string, a map[string]any
 		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		t := &tunnelRecord{ID: newID(), Target: target, State: "starting", CreatedAt: now, UpdatedAt: now, Logs: []string{}, cmd: cmd}
+		t.managed = managedprocess.RegisterWithID(c.Bus, t.ID, cmd.Process.Pid, "tunnel", "service", "cloudflared tunnel", c.Workspace)
 		tunnelState.items[t.ID] = t
 		go func() {
 			scan := func(r io.Reader) {
@@ -1055,6 +1095,9 @@ func tunnelTool(ctx context.Context, c ToolConfig, name string, a map[string]any
 			go scan(stdout)
 			go scan(stderr)
 			code := cmd.Wait()
+			if t.managed != nil {
+				t.managed.Finish(code)
+			}
 			t.mu.Lock()
 			defer t.mu.Unlock()
 			if t.State == "stopping" || code == nil {
@@ -1073,7 +1116,9 @@ func CloseTunnels() {
 	tunnelState.Lock()
 	defer tunnelState.Unlock()
 	for _, t := range tunnelState.items {
-		if t.cmd != nil && t.cmd.Process != nil {
+		if t.managed != nil {
+			managedprocess.Stop(t.managed.ID())
+		} else if t.cmd != nil && t.cmd.Process != nil {
 			_ = t.cmd.Process.Kill()
 		}
 	}

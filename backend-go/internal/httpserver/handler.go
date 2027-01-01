@@ -1,10 +1,12 @@
 package httpserver
 
 import (
+	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -34,16 +36,20 @@ func NewHandler(uiDir string) http.Handler {
 
 // NewHandlerWithStore adds the SQLite-backed Brain and dashboard event streams.
 type ApplicationHandler struct {
-	handler  http.Handler
-	browser  *browserclient.Manager
-	upstream *coremcp.UpstreamLifecycle
-	terminal *terminalclient.Manager
+	handler   http.Handler
+	browser   *browserclient.Manager
+	upstream  *coremcp.UpstreamLifecycle
+	terminal  *terminalclient.Manager
+	brainStop func()
 }
 
 func (h *ApplicationHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.handler.ServeHTTP(w, r)
 }
 func (h *ApplicationHandler) Close() {
+	if h.brainStop != nil {
+		h.brainStop()
+	}
 	if h.browser != nil {
 		h.browser.DisposeAll()
 	}
@@ -76,12 +82,14 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 		db = store.DB()
 	}
 	browserManager := browserclient.NewManager(token, db)
-	terminalManager := terminalclient.NewManagerWithDB(token, db)
+	terminalManager := terminalclient.NewManagerWithDB(token, db, bus)
 	upstreamManager := coremcp.NewUpstreamManager(db)
 	var brainManager *brain.Manager
+	var brainStop func()
 	if store != nil {
 		policies = controlplane.New(store.DB(), bus)
 		brainManager = brain.New(store.DB(), bus)
+		brainStop = brainManager.StartBackgroundSync(context.Background())
 	}
 	registry, registryErr := coremcp.RegisterCoreTools(coremcp.ToolConfig{Workspace: workspace, Brain: brainManager, DB: func() *sql.DB {
 		if store != nil {
@@ -109,6 +117,29 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 	oauthAuthorizeHandler := http.Handler(files)
 	mux.HandleFunc("/health", health)
 	if store != nil {
+		workspaceAPI := newWorkspaceAPI(store.DB())
+		extraAPI := newConsoleExtraAPI(store.DB(), registry, bus, token, policies)
+		extraAPI.terminal = terminalManager
+		extraAPI.upstreamProcesses = upstreamManager
+		mux.Handle("/api/skills", extraAPI)
+		mux.Handle("/api/skills/", extraAPI)
+		mux.Handle("/api/credentials", extraAPI)
+		mux.Handle("/api/credentials/", extraAPI)
+		mux.Handle("/api/root-commands", extraAPI)
+		mux.Handle("/api/root-commands/", extraAPI)
+		mux.Handle("/api/upstream", extraAPI)
+		mux.Handle("/api/upstream/", extraAPI)
+		mux.Handle("/api/processes", extraAPI)
+		mux.Handle("/api/processes/", extraAPI)
+		mux.Handle("/api/tunnels", extraAPI)
+		mux.Handle("/api/tunnels/", extraAPI)
+		mux.Handle("/api/tunnels/events", extraAPI)
+		mux.Handle("/api/tunnels/status", extraAPI)
+		mux.Handle("/api/remote-desktop", extraAPI)
+		mux.Handle("/api/remote-desktop/", extraAPI)
+		mux.Handle("/api/workspace", workspaceAPI)
+		mux.Handle("/api/workspace/", workspaceAPI)
+		mux.Handle("/api/profile", workspaceAPI)
 		oauthAuthorization := newOAuthAuthorization(store.DB(), files)
 		mux.Handle("/oauth/token", oauthTokenEndpoint(store.DB()))
 		mux.Handle("/oauth/register", oauthRegistrationEndpoint(store.DB()))
@@ -121,22 +152,21 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 				return
 			}
 			parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-			if len(parts) == 3 && parts[0] == "api" && parts[1] == "projects" {
-				project, err := url.PathUnescape(parts[2])
-				if err != nil || project == "" {
-					writeDashboardError(w, http.StatusNotFound, "project not found")
-					return
-				}
-				serveProjectDetail(w, r, store.DB(), project)
-				return
-			}
-			if len(parts) != 5 || parts[0] != "api" || parts[1] != "projects" || parts[3] != "brain" {
+			if len(parts) < 3 || parts[0] != "api" || parts[1] != "projects" {
 				protocolNotFound(w, r)
 				return
 			}
 			project, err := url.PathUnescape(parts[2])
 			if err != nil || project == "" {
-				protocolNotFound(w, r)
+				writeDashboardError(w, http.StatusNotFound, "project not found")
+				return
+			}
+			if len(parts) >= 4 && parts[3] == "skills" {
+				extraAPI.ServeHTTP(w, r)
+				return
+			}
+			if len(parts) != 5 || parts[3] != "brain" {
+				(&projectAPI{db: store.DB(), brain: brainManager, bus: bus}).serve(w, r, project, parts[3:])
 				return
 			}
 			brainManager.ServeProject(w, r, project, parts[4])
@@ -146,11 +176,14 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 			brainManager.ServeHub(w, r, action)
 		}))
 		if registryErr == nil {
-			dashboardAPI := newDashboardEndpoint(store, policies, registry, token)
+			dashboardAPI := newDashboardEndpoint(store, policies, registry, token, bus)
 			mux.Handle("/api/dashboard", dashboardAPI)
 			mux.Handle("/api/projects", dashboardAPI)
 			mux.Handle("/api/logs", dashboardAPI)
 			mux.Handle("/api/folders", dashboardAPI)
+			mux.Handle("/api/mcp/connections", dashboardAPI)
+			mux.Handle("/api/shortcuts", dashboardAPI)
+			mux.Handle("/api/shortcuts/", dashboardAPI)
 		}
 	}
 	mux.Handle("/browser/ws", browserManager)
@@ -168,9 +201,12 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 	if store != nil {
 		mux.Handle("/api/server/", servermode.New(store.DB(), token))
 	}
+	var dashboardEventHandler *dashboardevents.Handler
 	if store != nil && bus != nil {
 		mux.Handle("/brain/v1/watch", brainwatch.New(store, bus))
-		mux.Handle("/api/events", dashboardevents.New(store, bus, token, policies))
+		dashboardEventHandler = dashboardevents.New(store, bus, token, policies)
+		mux.Handle("/api/events", dashboardEventHandler)
+		mux.Handle("/api/events/watch", dashboardEventHandler)
 		known := map[string]string{}
 		fields := map[string]map[string]bool{}
 		for _, tool := range registry.List() {
@@ -184,7 +220,20 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 	}
 	mux.Handle("/api/", apiHandler)
 	mux.Handle("/", files)
-	return &ApplicationHandler{handler: mux, browser: browserManager, upstream: upstreamManager, terminal: terminalManager}
+	if dashboardEventHandler != nil {
+		dashboardEventHandler.SetSnapshot(func(ctx context.Context, topic string) (int, any, error) {
+			req := httptest.NewRequest(http.MethodGet, topic, nil).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			var data any
+			if err := json.Unmarshal(rec.Body.Bytes(), &data); err != nil {
+				data = rec.Body.String()
+			}
+			return rec.Code, data, nil
+		})
+	}
+	return &ApplicationHandler{handler: mux, browser: browserManager, upstream: upstreamManager, terminal: terminalManager, brainStop: brainStop}
 }
 
 func validBearerToken(r *http.Request, token string) bool {

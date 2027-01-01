@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -502,6 +503,71 @@ func registerUpstreamTool(r *Registry, m *upstreamManager, id string, t upstream
 		return map[string]any{"content": []map[string]string{{"type": "text", "text": "{}"}}}, nil
 	})
 }
+
+// EncryptSecret stores dashboard-managed browser and upstream secrets with the same
+// AES-256-GCM envelope used by the TypeScript runtime.
+func EncryptSecret(value string) (string, error) {
+	key := os.Getenv("TOOLSMITH_ENCRYPTION_KEY")
+	if key == "" {
+		key = os.Getenv("TOOLSMITH_SUDO_ENCRYPTION_KEY")
+	}
+	if len(key) < 32 {
+		return "", errors.New("TOOLSMITH_ENCRYPTION_KEY must contain at least 32 characters")
+	}
+	block, err := aes.NewCipher([]byte(key)[:32])
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", err
+	}
+	sealed := gcm.Seal(nil, nonce, []byte(value), nil)
+	return base64.StdEncoding.EncodeToString(nonce) + "." + base64.StdEncoding.EncodeToString(sealed[len(sealed)-gcm.Overhead():]) + "." + base64.StdEncoding.EncodeToString(sealed[:len(sealed)-gcm.Overhead()]), nil
+}
+
+type UpstreamTestInput struct {
+	Transport, Command, CWD, URL, AuthType, AuthSecret string
+	Args, Env, Headers                                 string
+	TimeoutMS                                          int
+}
+
+func TestUpstream(ctx context.Context, in UpstreamTestInput) ([]map[string]any, error) {
+	timeout := time.Duration(in.TimeoutMS) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	c := upstreamConfig{Transport: in.Transport, Command: sql.NullString{String: in.Command, Valid: in.Command != ""}, CWD: in.CWD, URL: in.URL, AuthType: in.AuthType, Args: in.Args, Env: in.Env, Headers: in.Headers, TimeoutMS: int(timeout / time.Millisecond), Enabled: true}
+	var client upstreamClient
+	var err error
+	if in.Transport == "stdio" {
+		client, err = newStdioUpstream(c, timeout)
+	} else if in.Transport == "streamable-http" {
+		client, err = newHTTPUpstream(c, in.AuthSecret, timeout)
+	} else {
+		return nil, fmt.Errorf("unsupported upstream transport %q", in.Transport)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+	tools, err := client.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(tools))
+	for _, tool := range tools {
+		out = append(out, map[string]any{"name": tool.Name, "description": tool.Description, "inputSchema": tool.InputSchema, "annotations": tool.Annotations})
+	}
+	return out, nil
+}
+
 func decryptUpstreamSecret(value string) (string, error) {
 	key := os.Getenv("TOOLSMITH_ENCRYPTION_KEY")
 	if key == "" {
@@ -726,12 +792,13 @@ func readLimited(r io.Reader, n int64) string {
 }
 
 type stdioUpstream struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	scanner *bufio.Scanner
-	mu      sync.Mutex
-	next    int
-	timeout time.Duration
+	cmd       *exec.Cmd
+	startedAt time.Time
+	stdin     io.WriteCloser
+	scanner   *bufio.Scanner
+	mu        sync.Mutex
+	next      int
+	timeout   time.Duration
 }
 
 func resolveStdioCommand(command, cwd, envJSON string) (string, error) {
@@ -863,7 +930,7 @@ func newStdioUpstream(c upstreamConfig, timeout time.Duration) (*stdioUpstream, 
 	}
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 4096), 8<<20)
-	return &stdioUpstream{cmd: cmd, stdin: stdin, scanner: scanner, timeout: timeout}, nil
+	return &stdioUpstream{cmd: cmd, startedAt: time.Now().UTC(), stdin: stdin, scanner: scanner, timeout: timeout}, nil
 }
 func decodeStrings(raw string) []string {
 	var out []string
@@ -960,4 +1027,45 @@ func (u *UpstreamLifecycle) Close() {
 	if u != nil && u.manager != nil {
 		u.manager.close()
 	}
+}
+
+// ProcessSnapshots exposes active stdio upstream children to the dashboard's managed process inventory.
+func (u *UpstreamLifecycle) ProcessSnapshots() []map[string]any {
+	if u == nil || u.manager == nil {
+		return nil
+	}
+	m := u.manager
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []map[string]any{}
+	for id, entry := range m.clients {
+		child, ok := entry.client.(*stdioUpstream)
+		if !ok || child.cmd == nil || child.cmd.Process == nil {
+			continue
+		}
+		out = append(out, map[string]any{"id": "upstream:" + id, "pid": child.cmd.Process.Pid, "source": "upstream", "kind": "service", "label": entry.config.Name, "status": "running", "startedAt": child.startedAt.Format(time.RFC3339Nano), "stoppable": true})
+	}
+	return out
+}
+
+// StopProcess closes one active upstream child and removes it from the connection cache.
+func (u *UpstreamLifecycle) StopProcess(id string) bool {
+	if u == nil || u.manager == nil {
+		return false
+	}
+	m := u.manager
+	m.mu.Lock()
+	entry := m.clients[id]
+	if entry != nil {
+		delete(m.clients, id)
+	}
+	m.mu.Unlock()
+	if entry == nil {
+		return false
+	}
+	_ = entry.client.Close()
+	if m.db != nil {
+		m.status(context.Background(), id, "stopped", "")
+	}
+	return true
 }

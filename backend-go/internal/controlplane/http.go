@@ -173,6 +173,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"tools": a.toolPolicies(r)})
+	case path == "/api/tools/bulk" && r.Method == http.MethodPatch:
+		a.bulkTools(w, r)
 	case strings.HasPrefix(path, "/api/tools/") && r.Method == http.MethodPatch:
 		name := strings.TrimPrefix(path, "/api/tools/")
 		catalog, _ := a.catalogSnapshot()
@@ -286,4 +288,58 @@ func (a *API) toolPolicies(r *http.Request) []ToolPolicy {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// bulkTools applies exposure and/or permission to many tools at once;
+// permission null clears the per-tool override.
+func (a *API) bulkTools(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Names      []string        `json:"names"`
+		Exposed    *bool           `json:"exposed"`
+		Permission json.RawMessage `json:"permission"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	reject := func(status int, message string) { writeJSON(w, status, map[string]any{"error": message}) }
+	if len(body.Names) == 0 || len(body.Names) > 500 {
+		reject(400, "names must be a non-empty array of tool names")
+		return
+	}
+	if body.Exposed == nil && body.Permission == nil {
+		reject(400, "No tool setting provided")
+		return
+	}
+	var permission *Mode
+	clear := string(body.Permission) == "null"
+	if body.Permission != nil && !clear {
+		var mode Mode
+		if json.Unmarshal(body.Permission, &mode) != nil || mode == "custom" || !validMode(string(mode)) {
+			reject(400, "permission must be always_allow, require_approval, blocked, or null")
+			return
+		}
+		permission = &mode
+	}
+	// Check every name before changing any of them.
+	catalog, _ := a.catalogSnapshot()
+	for _, name := range body.Names {
+		if _, ok := catalog[name]; !ok {
+			reject(404, "Unknown tool: "+name)
+			return
+		}
+	}
+	for _, name := range body.Names {
+		var err error
+		if body.Exposed != nil || permission != nil {
+			err = a.manager.SetTool(r.Context(), name, body.Exposed, permission, nil)
+		}
+		if err == nil && clear {
+			err = a.manager.ClearToolPermission(r.Context(), name)
+		}
+		if err != nil {
+			reject(400, err.Error())
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"tools": a.toolPolicies(r)})
 }

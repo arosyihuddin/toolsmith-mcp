@@ -482,6 +482,36 @@ func TestBrainHubCreationSeedsSelectedProjectSnapshot(t *testing.T) {
 	}
 }
 
+func TestBrainMemorySearchUsesProjectFTSRanking(t *testing.T) {
+	m, store, project := brainTestManager(t)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	rows := []struct{ title, body string }{
+		{"TailRemote pairing architecture", "Direct Network session cookie and viewer proxy details"},
+		{"Unrelated terminal notes", "PTY resize and process cleanup"},
+	}
+	for _, row := range rows {
+		_, err := store.DB().Exec(`INSERT INTO brain_memory(project,id,kind,content,revision,author,updated,title,status) VALUES(?,?,?,?,?,?,?,?,?)`, project, uuid.NewString(), "knowledge", row.title+"\n\n"+row.body, uuid.NewString(), "test", now, row.title, "active")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/projects/"+project+"/brain/memory?q=TailRemote+pairing", nil)
+	rec := httptest.NewRecorder()
+	m.ServeProject(rec, req, project, "memory")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("search=%d %s", rec.Code, rec.Body.String())
+	}
+	result := decodeMap(t, rec)
+	items, _ := result["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items=%#v", result["items"])
+	}
+	item, _ := items[0].(map[string]any)
+	if item["title"] != "TailRemote pairing architecture" || item["snippet"] == nil || item["score"] == nil {
+		t.Fatalf("FTS result=%#v", item)
+	}
+}
+
 func TestBrainJournalRejectsMalformedContentAndDuplicateParents(t *testing.T) {
 	m, _, project := brainTestManager(t)
 	id := uuid.NewString()

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/managedprocess"
 	"github.com/gorilla/websocket"
 )
 
@@ -263,5 +265,46 @@ func TestTerminalMetadataPersistsAcrossManagerRestartAndIsOwnerScoped(t *testing
 	defer other.DisposeAll()
 	if _, ok := other.Get(info.ID); ok {
 		t.Fatal("terminal leaked to another owner")
+	}
+}
+
+func TestTerminalRegistersAndFinishesManagedProcess(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("TOOLSMITH_SCOPE_COMMANDS", "0")
+	t.Setenv("TOOLSMITH_TERMINAL_IDLE_TIMEOUT_MS", "0")
+	bus := events.New()
+	m := NewManagerWithDB("test-token", nil, bus)
+	defer m.DisposeAll()
+	info, err := m.Create(t.TempDir(), "managed-terminal-fixture", "general", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var processID string
+	for _, item := range managedprocess.Snapshots() {
+		if item["source"] == "terminal" && item["label"] == "managed-terminal-fixture" && item["status"] == "running" {
+			processID = item["id"].(string)
+		}
+	}
+	if processID == "" {
+		t.Fatalf("terminal missing from managed registry: %#v", managedprocess.Snapshots())
+	}
+	if !m.Dispose(info.ID) {
+		t.Fatal("terminal dispose failed")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	status := ""
+	for time.Now().Before(deadline) {
+		for _, item := range managedprocess.Snapshots() {
+			if item["id"] == processID {
+				status = item["status"].(string)
+			}
+		}
+		if status == "stopped" || status == "exited" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if status != "stopped" && status != "exited" {
+		t.Fatalf("terminal process lifecycle status=%s", status)
 	}
 }

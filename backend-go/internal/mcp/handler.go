@@ -18,6 +18,7 @@ import (
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/oauthresource"
+	"github.com/google/uuid"
 )
 
 const maxRequestBytes = 1 << 20
@@ -41,13 +42,14 @@ type rpcError struct {
 }
 
 type Server struct {
-	registry   *Registry
-	token      string
-	oauthDB    *sql.DB
-	name       string
-	version    string
-	policy     *controlplane.Manager
-	clientInfo sync.Map
+	registry    *Registry
+	token       string
+	oauthDB     *sql.DB
+	name        string
+	version     string
+	policy      *controlplane.Manager
+	clientInfo  sync.Map
+	connections sync.Map
 }
 
 func NewServer(registry *Registry, token string, managers ...*controlplane.Manager) *Server {
@@ -71,15 +73,31 @@ func newServer(registry *Registry, token string, db *sql.DB, managers ...*contro
 func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serveHTTP) }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		w.Header().Set("Allow", "POST")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	provided := bearerToken(r.Header.Get("Authorization"))
 	if !s.authorized(r, provided) {
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		session := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+		if session == "" {
+			http.Error(w, "Mcp-Session-Id required", http.StatusBadRequest)
+			return
+		}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		if s.oauthDB != nil {
+			_, _ = s.oauthDB.ExecContext(r.Context(), `UPDATE mcp_connections SET disconnected_at=?,last_activity_at=?,close_reason='client_closed' WHERE id=? AND disconnected_at IS NULL`, now, now, session)
+		}
+		s.connections.Delete(session)
+		s.clientInfo.Delete(session)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST, DELETE")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	if r.Body == nil {
@@ -111,6 +129,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeRPC(w, nil, nil, &rpcError{Code: -32600, Message: "Invalid Request"})
 		return
 	}
+	s.touchConnection(r)
 	var result any
 	var rpcErr *rpcError
 	switch req.Method {
@@ -120,6 +139,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			ClientInfo      map[string]any `json:"clientInfo"`
 		}
 		_ = json.Unmarshal(rawParams(req.Params), &params)
+		s.recordConnection(w, r, params.ProtocolVersion, params.ClientInfo)
 		if caller := browserCallerFromClientInfo(params.ClientInfo); caller != nil {
 			s.clientInfo.Store(mcpClientKey(r), caller)
 		}
@@ -179,6 +199,64 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		rpcErr = &rpcError{Code: -32601, Message: "Method not found"}
 	}
 	s.writeRPC(w, id, result, rpcErr)
+}
+
+func (s *Server) recordConnection(w http.ResponseWriter, r *http.Request, protocol string, info map[string]any) {
+	if s.oauthDB == nil {
+		return
+	}
+	key := mcpClientKey(r)
+	providedSession := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if providedSession != "" {
+		if existing, ok := s.connections.Load(key); ok {
+			s.touchConnection(r)
+			_ = existing
+			return
+		}
+	}
+	name, _ := info["name"].(string)
+	version, _ := info["version"].(string)
+	auth := "api_token"
+	var oauthClient any
+	provided := bearerToken(r.Header.Get("Authorization"))
+	if provided != "" && provided != s.token {
+		hash := sha256.Sum256([]byte(provided))
+		var clientID string
+		if err := s.oauthDB.QueryRowContext(r.Context(), `SELECT client_id FROM oauth_tokens WHERE token_hash=? AND expires_at>?`, hex.EncodeToString(hash[:]), time.Now().Unix()).Scan(&clientID); err == nil {
+			auth = "oauth"
+			oauthClient = clientID
+		}
+	}
+	id := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if id == "" {
+		id = uuid.NewString()
+		w.Header().Set("Mcp-Session-Id", id)
+		r.Header.Set("Mcp-Session-Id", id)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.oauthDB.ExecContext(r.Context(), `INSERT INTO mcp_connections(id,transport,client_name,client_version,protocol_version,user_agent,origin,remote_address,auth,oauth_client_id,connected_at,last_activity_at) VALUES(?,'http',?,?,?,?,?,?,?,?,?,?)`, id, nullText(name), nullText(version), nullText(protocol), nullText(r.UserAgent()), nullText(r.Header.Get("Origin")), nullText(r.RemoteAddr), auth, oauthClient, now, now)
+	if err == nil {
+		s.connections.Store(key, id)
+		s.connections.Store(id, id)
+		s.connections.Store(r.RemoteAddr, id)
+	}
+}
+func (s *Server) touchConnection(r *http.Request) {
+	if s.oauthDB == nil {
+		return
+	}
+	if value, ok := s.connections.Load(mcpClientKey(r)); ok {
+		_, _ = s.oauthDB.ExecContext(r.Context(), `UPDATE mcp_connections SET last_activity_at=? WHERE id=? AND disconnected_at IS NULL`, time.Now().UTC().Format(time.RFC3339Nano), value)
+	}
+}
+func nullText(value string) any {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	if len(value) > 512 {
+		value = value[:512]
+	}
+	return value
 }
 
 func mcpClientKey(r *http.Request) string {

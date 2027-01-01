@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -214,4 +215,29 @@ func encryptTestUpstreamSecret(t *testing.T, key, plain string) string {
 	sealed := gcm.Seal(nil, iv, []byte(plain), nil)
 	tagStart := len(sealed) - gcm.Overhead()
 	return base64.StdEncoding.EncodeToString(iv) + "." + base64.StdEncoding.EncodeToString(sealed[tagStart:]) + "." + base64.StdEncoding.EncodeToString(sealed[:tagStart])
+}
+
+func TestUpstreamProcessSnapshotsAndStop(t *testing.T) {
+	m := newUpstreamManager(nil)
+	cmd := exec.Command("sleep", "60")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	child := &stdioUpstream{cmd: cmd, stdin: stdin, startedAt: time.Now().UTC()}
+	m.clients["test-upstream"] = &upstreamEntry{config: upstreamConfig{ID: "test-upstream", Name: "Test upstream"}, client: child}
+	u := &UpstreamLifecycle{manager: m}
+	items := u.ProcessSnapshots()
+	if len(items) != 1 || items[0]["pid"] != cmd.Process.Pid || items[0]["source"] != "upstream" {
+		t.Fatalf("snapshots=%#v", items)
+	}
+	if !u.StopProcess("test-upstream") {
+		t.Fatal("upstream process was not stopped")
+	}
+	if len(u.ProcessSnapshots()) != 0 {
+		t.Fatal("stopped upstream remains registered")
+	}
 }

@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/managedprocess"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +13,6 @@ import (
 	"time"
 
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
-	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 )
 
 func TestAgentToolsSessionGlobAndProjectMemory(t *testing.T) {
@@ -355,5 +356,78 @@ console.log(JSON.stringify({ file: readFileSync("eval-result.txt", "utf8"), cwd:
 	}
 	if data, err := os.ReadFile(filepath.Join(workspace, "eval-result.txt")); err != nil || string(data) != "bun-fs-ok" {
 		t.Fatalf("filesystem result=%q err=%v", data, err)
+	}
+}
+
+func TestEvalRegistersManagedProcessWhileRunning(t *testing.T) {
+	c := ToolConfig{Workspace: t.TempDir(), Bus: events.New()}
+	done := make(chan error, 1)
+	go func() {
+		_, err := evalTool(context.Background(), c, map[string]any{"language": "python", "code": "import time; time.sleep(0.7)", "timeout_ms": float64(2000)})
+		done <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	found := false
+	for time.Now().Before(deadline) {
+		for _, item := range managedprocess.Snapshots() {
+			if item["source"] == "eval" && item["status"] == "running" && item["label"] == "Code execution" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !found {
+		t.Fatalf("eval child was not registered in managed process inventory: %#v", managedprocess.Snapshots())
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTunnelRegistersInManagedProcessLifecycleAndStops(t *testing.T) {
+	bin := t.TempDir()
+	script := filepath.Join(bin, "cloudflared")
+	body := "#!/bin/sh\ntrap 'exit 0' INT TERM\necho https://fixture.trycloudflare.com\nwhile :; do sleep 1; done\n"
+	if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	c := ToolConfig{Workspace: t.TempDir(), Bus: events.New()}
+	raw, err := tunnelTool(context.Background(), c, "tunnel_start", map[string]any{"target": "http://127.0.0.1:3000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := raw.(map[string]any)["tunnel"].(map[string]any)["id"].(string)
+	found := false
+	for _, item := range managedprocess.Snapshots() {
+		if item["id"] == id && item["source"] == "tunnel" && item["kind"] == "service" && item["status"] == "running" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("tunnel missing from managed registry: %#v", managedprocess.Snapshots())
+	}
+	if _, err = tunnelTool(context.Background(), c, "tunnel_stop", map[string]any{"id": id}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	stopped := false
+	for time.Now().Before(deadline) {
+		for _, item := range managedprocess.Snapshots() {
+			if item["id"] == id && item["status"] == "stopped" {
+				stopped = true
+			}
+		}
+		if stopped {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !stopped {
+		t.Fatalf("tunnel did not reach stopped lifecycle: %#v", managedprocess.Snapshots())
 	}
 }

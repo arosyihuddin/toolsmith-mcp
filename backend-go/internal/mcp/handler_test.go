@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -191,5 +192,90 @@ func TestSudoExactRootRuleBypassesApproval(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "sudo password has not been configured") {
 		t.Fatalf("expected safe missing-password error, got %s", rec.Body.String())
+	}
+}
+
+func TestMCPInitializeRecordsConnectionHistory(t *testing.T) {
+	store, err := database.OpenPath(context.Background(), filepath.Join(t.TempDir(), "connections.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: t.TempDir(), DB: store.DB()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServerWithOAuthDB(registry, "connection-token", store.DB())
+	call := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(payload))
+		req.Header.Set("Authorization", "Bearer connection-token")
+		req.Header.Set("Mcp-Session-Id", "connection-session")
+		req.Header.Set("User-Agent", "Console Test/1.0")
+		req.Header.Set("Origin", "https://console.example.test")
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"Console Test","version":"2.4.1"}}}`); rec.Code != 200 {
+		t.Fatalf("initialize status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := call(`{"jsonrpc":"2.0","id":2,"method":"ping","params":{}}`); rec.Code != 200 {
+		t.Fatalf("ping status=%d", rec.Code)
+	}
+	var count int
+	var client, version, protocol, agent, origin, transport, auth string
+	if err := store.DB().QueryRow(`SELECT count(*),max(client_name),max(client_version),max(protocol_version),max(user_agent),max(origin),max(transport),max(auth) FROM mcp_connections`).Scan(&count, &client, &version, &protocol, &agent, &origin, &transport, &auth); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || client != "Console Test" || version != "2.4.1" || protocol != "2025-06-18" || agent != "Console Test/1.0" || origin != "https://console.example.test" || transport != "http" || auth != "api_token" {
+		t.Fatalf("connection history count=%d client=%q version=%q protocol=%q ua=%q origin=%q transport=%q auth=%q", count, client, version, protocol, agent, origin, transport, auth)
+	}
+	closeReq := httptest.NewRequest(http.MethodDelete, "/mcp", nil)
+	closeReq.Header.Set("Authorization", "Bearer connection-token")
+	closeReq.Header.Set("Mcp-Session-Id", "connection-session")
+	closed := httptest.NewRecorder()
+	server.Handler().ServeHTTP(closed, closeReq)
+	if closed.Code != http.StatusOK {
+		t.Fatalf("close status=%d", closed.Code)
+	}
+	var disconnected sql.NullString
+	if err := store.DB().QueryRow(`SELECT disconnected_at FROM mcp_connections`).Scan(&disconnected); err != nil || !disconnected.Valid {
+		t.Fatalf("disconnected_at=%v err=%v", disconnected, err)
+	}
+}
+
+func TestMCPInitializeIssuesSessionIDAndReusesConnection(t *testing.T) {
+	store, err := database.OpenPath(context.Background(), filepath.Join(t.TempDir(), "session.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: t.TempDir(), DB: store.DB()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServerWithOAuthDB(registry, "token", store.DB())
+	init := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"Console","version":"1"}}}`))
+	init.Header.Set("Authorization", "Bearer token")
+	first := httptest.NewRecorder()
+	server.Handler().ServeHTTP(first, init)
+	if first.Code != 200 {
+		t.Fatalf("initialize=%d %s", first.Code, first.Body.String())
+	}
+	session := first.Header().Get("Mcp-Session-Id")
+	if session == "" {
+		t.Fatal("Mcp-Session-Id header missing")
+	}
+	ping := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":2,"method":"ping","params":{}}`))
+	ping.Header.Set("Authorization", "Bearer token")
+	ping.Header.Set("Mcp-Session-Id", session)
+	second := httptest.NewRecorder()
+	server.Handler().ServeHTTP(second, ping)
+	if second.Code != 200 {
+		t.Fatalf("ping=%d", second.Code)
+	}
+	var count int
+	if err = store.DB().QueryRow(`SELECT count(*) FROM mcp_connections`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("connection count=%d err=%v", count, err)
 	}
 }

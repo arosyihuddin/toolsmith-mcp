@@ -19,8 +19,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 	"github.com/google/uuid"
 )
@@ -39,8 +41,10 @@ var unsafePatterns = []*regexp.Regexp{
 }
 
 type Manager struct {
-	db  *sql.DB
-	bus *events.Bus
+	db        *sql.DB
+	bus       *events.Bus
+	syncMu    sync.Mutex
+	syncLocks map[string]*sync.Mutex
 }
 type Link struct {
 	Project    string         `json:"project"`
@@ -77,7 +81,12 @@ type page struct {
 	More     bool    `json:"more"`
 }
 
-func New(db *sql.DB, bus *events.Bus) *Manager { return &Manager{db: db, bus: bus} }
+func New(db *sql.DB, bus *events.Bus) *Manager {
+	if bus == nil {
+		bus = events.New()
+	}
+	return &Manager{db: db, bus: bus, syncLocks: map[string]*sync.Mutex{}}
+}
 
 // RecordProjectChange journals a project-tool mutation using the same revision
 // and conflict rules as the Console Brain API. The caller owns the projection
@@ -229,7 +238,7 @@ func (m *Manager) readProject(w http.ResponseWriter, r *http.Request, project, a
 		var root string
 		_ = m.db.QueryRow("SELECT root FROM projects WHERE id=?", project).Scan(&root)
 		notes := []string{}
-		activity := []map[string]string{}
+		activity := []map[string]any{}
 		rows, err := m.db.Query("SELECT id,files FROM project_notes WHERE project_id=?", project)
 		if err == nil {
 			defer rows.Close()
@@ -240,13 +249,23 @@ func (m *Manager) readProject(w http.ResponseWriter, r *http.Request, project, a
 					for _, path := range paths {
 						if filepath.IsAbs(path) && root != "" && !withinRoot(root, path) {
 							notes = append(notes, id)
-							activity = append(activity, map[string]string{"path": path})
+							break
 						}
 					}
 				}
 			}
 		}
-		jsonResponse(w, 200, map[string]any{"notes": notes, "activity": activity})
+		activityRows, activityErr := m.db.Query("SELECT agent,action,detail,path,created_at FROM project_activity WHERE project_id=? AND path IS NOT NULL ORDER BY created_at DESC LIMIT 100", project)
+		if activityErr == nil {
+			defer activityRows.Close()
+			for activityRows.Next() {
+				var agent, action, detail, path, created string
+				if activityRows.Scan(&agent, &action, &detail, &path, &created) == nil && filepath.IsAbs(path) && root != "" && !withinRoot(root, path) {
+					activity = append(activity, map[string]any{"agent": agent, "action": action, "detail": detail, "path": path, "createdAt": created})
+				}
+			}
+		}
+		jsonResponse(w, 200, map[string]any{"root": root, "notes": notes, "activity": activity})
 	case "status":
 		pending, conflicts := 0, 0
 		if linkErr == nil {
@@ -333,20 +352,44 @@ func (m *Manager) readProject(w http.ResponseWriter, r *http.Request, project, a
 		}
 		jsonResponse(w, 200, map[string]any{"items": items})
 	case "memory":
-		rows, e := m.db.Query(`SELECT id,kind,content,revision,author,updated,title,status FROM brain_memory WHERE project=? ORDER BY updated DESC LIMIT 200`, project)
+		query := strings.TrimSpace(r.URL.Query().Get("q"))
+		items := []map[string]any{}
+		if query == "" {
+			rows, e := m.db.QueryContext(r.Context(), `SELECT id,kind,content,revision,author,updated,title,status FROM brain_memory WHERE project=? ORDER BY (status='active') DESC,updated DESC LIMIT 20`, project)
+			if e != nil {
+				fail(w, 500, "Memory Brain tidak tersedia")
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id, k, c, rev, a, at, title, status string
+				if rows.Scan(&id, &k, &c, &rev, &a, &at, &title, &status) == nil {
+					items = append(items, map[string]any{"id": id, "kind": k, "content": c, "revision": rev, "author": a, "updated": at, "title": title, "status": status})
+				}
+			}
+			jsonResponse(w, 200, map[string]any{"items": items})
+			return
+		}
+		match := database.FTSQuery(query)
+		if match == "" {
+			jsonResponse(w, 200, map[string]any{"items": items})
+			return
+		}
+		rows, e := m.db.QueryContext(r.Context(), `SELECT b.id,b.kind,b.content,b.revision,b.author,b.updated,b.title,b.status, snippet(project_search,5,'«','»','…',24), -bm25(project_search,0,0,0,0,4.0,1.0) FROM project_search JOIN brain_memory b ON b.project=project_search.project AND b.id=project_search.ref WHERE project_search MATCH ? AND project_search.project=? AND project_search.kind IN ('decision','knowledge') ORDER BY bm25(project_search,0,0,0,0,4.0,1.0) LIMIT 20`, match, project)
 		if e != nil {
-			fail(w, 500, "Memory Brain tidak tersedia")
+			fail(w, 400, "Kueri pencarian Brain tidak valid")
 			return
 		}
 		defer rows.Close()
-		items := []map[string]any{}
 		for rows.Next() {
-			var id, k, c, rev, a, at, title, status string
-			if rows.Scan(&id, &k, &c, &rev, &a, &at, &title, &status) == nil {
-				items = append(items, map[string]any{"id": id, "kind": k, "content": c, "revision": rev, "author": a, "updated": at, "title": title, "status": status})
+			var id, k, c, rev, a, at, title, status, snippet string
+			var score float64
+			if rows.Scan(&id, &k, &c, &rev, &a, &at, &title, &status, &snippet, &score) == nil {
+				items = append(items, map[string]any{"id": id, "kind": k, "content": c, "revision": rev, "author": a, "updated": at, "title": title, "status": status, "snippet": snippet, "score": score})
 			}
 		}
 		jsonResponse(w, 200, map[string]any{"items": items})
+
 	default:
 		fail(w, 404, "Tidak ditemukan")
 	}
@@ -548,13 +591,7 @@ func (m *Manager) writeProject(w http.ResponseWriter, r *http.Request, project, 
 			fail(w, 409, "Replika tidak dapat dipulihkan")
 			return
 		}
-		// Preserve the local journal; restart the remote read cursor from the beginning.
-		if _, e := m.db.Exec("UPDATE brain_links SET cursor=0,checkpoint=NULL,state='pending' WHERE project=?", project); e != nil {
-			fail(w, 500, "Pemulihan Brain gagal")
-			return
-		}
-		current, _ := m.link(project)
-		result, e := m.sync(r.Context(), current)
+		result, e := m.recover(r.Context(), l)
 		if e != nil {
 			fail(w, 503, "Hub tidak terjangkau atau pemulihan gagal")
 			return
@@ -794,6 +831,11 @@ func validEndpoint(raw string) bool {
 	}
 	return ip.IsLoopback() || ip.IsPrivate() || (ip.To4() != nil && ip.To4()[0] == 100 && ip.To4()[1] >= 64 && ip.To4()[1] <= 127)
 }
+
+type hubStatusError struct{ status int }
+
+func (e *hubStatusError) Error() string { return fmt.Sprintf("hub status %d", e.status) }
+
 func remote(endpoint, action, key string, body map[string]any) (json.RawMessage, error) {
 	if !validEndpoint(endpoint) {
 		return nil, errors.New("invalid endpoint")
@@ -819,7 +861,7 @@ func remote(endpoint, action, key string, body map[string]any) (json.RawMessage,
 		return nil, errors.New("response too large")
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("hub status %d", res.StatusCode)
+		return nil, &hubStatusError{status: res.StatusCode}
 	}
 	return data, nil
 }
@@ -1521,7 +1563,43 @@ func (m *Manager) normalizeLegacyItemIDs(ctx context.Context, l Link) error {
 	return tx.Commit()
 }
 
+func (m *Manager) lockProjectSync(project string) func() {
+	m.syncMu.Lock()
+	lock := m.syncLocks[project]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		m.syncLocks[project] = lock
+	}
+	m.syncMu.Unlock()
+	lock.Lock()
+	return lock.Unlock
+}
+
 func (m *Manager) sync(ctx context.Context, l Link) (any, error) {
+	unlock := m.lockProjectSync(l.Project)
+	defer unlock()
+	result, err := m.syncOnce(ctx, l)
+	if err != nil && l.State != "disconnecting" {
+		if current, linkErr := m.link(l.Project); linkErr == nil && current.Replica == l.Replica && current.State == l.State {
+			_, _ = m.db.ExecContext(ctx, "UPDATE brain_links SET state='rejected' WHERE project=? AND replica=?", l.Project, l.Replica)
+		}
+	}
+	return result, err
+}
+
+func (m *Manager) syncOnce(ctx context.Context, l Link) (any, error) {
+	if l.State == "disconnecting" {
+		_, err := remote(l.Endpoint, "leave", l.Credential, map[string]any{"brain": l.Brain, "replica": l.Replica})
+		var statusErr *hubStatusError
+		if err != nil && !(errors.As(err, &statusErr) && statusErr.status == http.StatusForbidden) {
+			return nil, err
+		}
+		if _, err = m.db.ExecContext(ctx, "DELETE FROM brain_links WHERE project=? AND replica=?", l.Project, l.Replica); err != nil {
+			return nil, err
+		}
+		m.audit(l.Project, "brain_disconnect", l.Replica)
+		return map[string]any{"protocol": 1, "mode": "local", "pending": 0, "conflicts": 0}, nil
+	}
 	if !l.PullOnly {
 		if err := m.normalizeLegacyItemIDs(ctx, l); err != nil {
 			return nil, err
@@ -1547,7 +1625,23 @@ func (m *Manager) sync(ctx context.Context, l Link) (any, error) {
 	}
 	raw, e := remote(l.Endpoint, "exchange", l.Credential, body)
 	if e != nil {
-		_, _ = m.db.Exec("UPDATE brain_links SET state='offline' WHERE project=?", l.Project)
+		state := "offline"
+		var statusErr *hubStatusError
+		if errors.As(e, &statusErr) {
+			switch statusErr.status {
+			case http.StatusForbidden:
+				state = "revoked"
+			case http.StatusUpgradeRequired:
+				state = "incompatible"
+			case http.StatusPreconditionFailed:
+				state = "restore_required"
+			case http.StatusServiceUnavailable:
+				state = "offline"
+			default:
+				state = "rejected"
+			}
+		}
+		_, _ = m.db.Exec("UPDATE brain_links SET state=? WHERE project=? AND replica=?", state, l.Project, l.Replica)
 		return nil, e
 	}
 	var result page

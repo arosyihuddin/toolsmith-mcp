@@ -511,7 +511,7 @@ func (m *Manager) Approve(id string, yes bool) bool {
 func (m *Manager) ListApprovals() []Approval {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := append([]Approval(nil), m.finished...)
+	out := append([]Approval{}, m.finished...)
 	for _, p := range m.approvals {
 		out = append(out, p.Approval)
 	}

@@ -70,7 +70,10 @@ func New(opts Options) *App {
 		opts.Repository = defaultRepository
 	}
 	if opts.APIURL == "" {
-		opts.APIURL = "https://api.github.com/repos/" + opts.Repository + "/releases/latest"
+		opts.APIURL = strings.TrimSpace(os.Getenv("TOOLSMITH_RELEASE_API_URL"))
+		if opts.APIURL == "" {
+			opts.APIURL = "https://api.github.com/repos/" + opts.Repository + "/releases/latest"
+		}
 	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: 2 * time.Minute}

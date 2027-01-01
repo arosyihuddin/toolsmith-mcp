@@ -2,10 +2,13 @@ package mcp
 
 import (
 	"context"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/managedprocess"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRegistryValidatesToolFieldSchema(t *testing.T) {
@@ -211,5 +214,34 @@ func TestBashTimeout(t *testing.T) {
 	}
 	if value.(map[string]any)["timed_out"] != true {
 		t.Fatalf("expected command timeout: %#v", value)
+	}
+}
+
+func TestBashRegistersManagedProcessWhileRunning(t *testing.T) {
+	c := ToolConfig{Workspace: t.TempDir(), Bus: events.New()}
+	done := make(chan error, 1)
+	go func() {
+		_, err := bashTool(context.Background(), c, map[string]any{"command": "sleep 0.7", "timeout_ms": float64(2000)})
+		done <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	found := false
+	for time.Now().Before(deadline) {
+		for _, item := range managedprocess.Snapshots() {
+			if item["source"] == "bash" && item["status"] == "running" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !found {
+		t.Fatalf("bash child was not registered in managed process inventory: %#v", managedprocess.Snapshots())
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

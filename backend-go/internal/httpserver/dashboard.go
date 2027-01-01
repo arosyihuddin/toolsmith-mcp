@@ -414,7 +414,7 @@ func (h *dashboardEndpoint) logs(w http.ResponseWriter, r *http.Request) {
 	if !paged {
 		page, pageSize = 1, min(positiveInt(q.Get("limit"), 100), 100_000)
 	}
-	rows, err := h.store.DB().QueryContext(r.Context(), "SELECT id,timestamp,request_id,session_id,tool_name,status,approval,duration_ms,arguments,result,error FROM tool_call_logs WHERE "+clause+" ORDER BY timestamp DESC,id DESC LIMIT ? OFFSET ?", append(args, pageSize, (page-1)*pageSize)...)
+	rows, err := h.store.DB().QueryContext(r.Context(), "SELECT l.id,l.timestamp,l.request_id,l.session_id,c.client_name,l.tool_name,l.status,l.approval,l.duration_ms,l.arguments,l.result,l.error FROM tool_call_logs l LEFT JOIN mcp_connections c ON c.id=l.session_id WHERE "+strings.ReplaceAll(clause, "tool_name", "l.tool_name")+" ORDER BY l.timestamp DESC,l.id DESC LIMIT ? OFFSET ?", append(args, pageSize, (page-1)*pageSize)...)
 	if err != nil {
 		http.Error(w, `{"error":"logs unavailable"}`, http.StatusServiceUnavailable)
 		return
@@ -423,12 +423,12 @@ func (h *dashboardEndpoint) logs(w http.ResponseWriter, r *http.Request) {
 	logs := []map[string]any{}
 	for rows.Next() {
 		var id, ts, name, state string
-		var requestID, sessionID, approval, duration, argsText, result, errorText any
-		if err := rows.Scan(&id, &ts, &requestID, &sessionID, &name, &state, &approval, &duration, &argsText, &result, &errorText); err != nil {
+		var requestID, sessionID, clientName, approval, duration, argsText, result, errorText any
+		if err := rows.Scan(&id, &ts, &requestID, &sessionID, &clientName, &name, &state, &approval, &duration, &argsText, &result, &errorText); err != nil {
 			http.Error(w, `{"error":"logs unavailable"}`, http.StatusServiceUnavailable)
 			return
 		}
-		logs = append(logs, map[string]any{"id": id, "timestamp": ts, "requestId": requestID, "sessionId": sessionID, "toolName": name, "status": state, "approval": approval, "durationMs": duration, "arguments": argsText, "result": result, "error": errorText})
+		logs = append(logs, map[string]any{"id": id, "timestamp": ts, "requestId": requestID, "sessionId": sessionID, "clientName": clientName, "toolName": name, "status": state, "approval": approval, "durationMs": duration, "arguments": argsText, "result": result, "error": errorText})
 	}
 	if err := rows.Err(); err != nil {
 		http.Error(w, `{"error":"logs unavailable"}`, http.StatusServiceUnavailable)

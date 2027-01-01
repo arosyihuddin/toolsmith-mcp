@@ -126,6 +126,9 @@ func TestApprovalAPIAndCallLogPersistence(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("approval API status %d", rec.Code)
 	}
+	if _, e := s.DB().Exec(`INSERT INTO mcp_connections(id,transport,auth,connected_at,last_activity_at,client_name) VALUES('session','http','token','2027-01-01T00:00:00Z','2027-01-01T00:00:00Z','Test Agent')`); e != nil {
+		t.Fatal(e)
+	}
 	id, e := m.LogStart(context.Background(), "7", "session", "write", map[string]any{"path": "x"})
 	if e != nil {
 		t.Fatal(e)
@@ -137,7 +140,7 @@ func TestApprovalAPIAndCallLogPersistence(t *testing.T) {
 	if e != nil || len(rows) != 1 {
 		t.Fatalf("logs=%v err=%v", rows, e)
 	}
-	if rows[0]["toolName"] != "write" || rows[0]["status"] != "success" || rows[0]["approval"] != "approved" {
+	if rows[0]["toolName"] != "write" || rows[0]["status"] != "success" || rows[0]["approval"] != "approved" || rows[0]["clientName"] != "Test Agent" {
 		t.Fatalf("unexpected log: %#v", rows[0])
 	}
 	var count int

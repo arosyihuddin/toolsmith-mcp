@@ -120,6 +120,26 @@ func TestLogPagination(t *testing.T) {
 	}
 }
 
+func TestLogIncludesMCPClientIdentity(t *testing.T) {
+	call, store := consoleFixture(t)
+	mustExec(t, store, "INSERT INTO mcp_connections(id,transport,auth,connected_at,last_activity_at,client_name) VALUES('known-session','http','token','2027-01-01T00:00:00Z','2027-01-01T00:00:00Z','Cursor Agent')")
+	mustExec(t, store, "INSERT INTO tool_call_logs(id,timestamp,session_id,tool_name,status) VALUES('known','2027-01-01T00:01:00Z','known-session','read','success')")
+	mustExec(t, store, "INSERT INTO tool_call_logs(id,timestamp,session_id,tool_name,status) VALUES('unknown','2027-01-01T00:00:00Z','missing-session','grep','success')")
+	out := call("GET", "/api/logs?page=1&pageSize=10", "", 200)
+	logs := out["logs"].([]any)
+	if len(logs) != 2 {
+		t.Fatalf("logs: %v", out)
+	}
+	known := logs[0].(map[string]any)
+	if known["id"] != "known" || known["clientName"] != "Cursor Agent" {
+		t.Fatalf("known client identity missing: %v", known)
+	}
+	unknown := logs[1].(map[string]any)
+	if unknown["id"] != "unknown" || unknown["clientName"] != nil {
+		t.Fatalf("unknown identity must remain unknown: %v", unknown)
+	}
+}
+
 func TestConnectionHistory(t *testing.T) {
 	call, store := consoleFixture(t)
 	for _, row := range [][]any{{"a", "2027-01-01T00:00:00Z", nil, "Claude"}, {"b", "2027-01-02T00:00:00Z", "2027-01-02T01:00:00Z", "Other"}} {

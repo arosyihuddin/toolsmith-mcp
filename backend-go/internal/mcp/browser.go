@@ -23,6 +23,7 @@ import (
 )
 
 const browserHint = "Requires the Toolsmith browser extension connected with browser control enabled."
+const browserTypeCommandTimeout = 5 * time.Minute
 
 var browserRefRE = regexp.MustCompile(`^(?:\[ref=)?((?:f\d+:)?e\d+)\]?$`)
 
@@ -549,6 +550,7 @@ func callBrowserTool(ctx context.Context, config ToolConfig, m *browserclient.Ma
 		params = browserDispatchParams(args, "from", "to", "offsetX", "offsetY", "tabId")
 	case "browser_type":
 		params = browserDispatchParams(args, "ref", "text", "submit", "tabId")
+		timeout = browserTypeCommandTimeout
 	case "browser_press_key":
 		params = browserDispatchParams(args, "key", "tabId")
 	case "browser_scroll":

@@ -409,9 +409,16 @@ func (m *Manager) LogStart(ctx context.Context, requestID, sessionID, name strin
 	id := uuid()
 	raw, _ := json.Marshal(args)
 	timestamp := now()
+	var clientName sql.NullString
+	if sessionID != "" {
+		_ = m.db.QueryRowContext(ctx, "SELECT client_name FROM mcp_connections WHERE id=? AND disconnected_at IS NULL", sessionID).Scan(&clientName)
+		if !clientName.Valid {
+			_ = m.db.QueryRowContext(ctx, "SELECT client_name FROM mcp_connections WHERE id=?", sessionID).Scan(&clientName)
+		}
+	}
 	_, err := m.db.ExecContext(ctx, `INSERT INTO tool_call_logs(id,timestamp,request_id,session_id,tool_name,status,approval,duration_ms,arguments,error,result) VALUES(?,?,?,?,?,'waiting_approval',NULL,NULL,?,NULL,NULL)`, id, timestamp, requestID, nullable(sessionID), name, string(raw))
 	if err == nil {
-		m.publish("tool_call.created", map[string]any{"id": id, "timestamp": timestamp, "requestId": requestID, "sessionId": sessionID, "toolName": name, "status": "waiting_approval", "arguments": string(raw)})
+		m.publish("tool_call.created", map[string]any{"id": id, "timestamp": timestamp, "requestId": requestID, "sessionId": sessionID, "clientName": clientName.String, "toolName": name, "status": "waiting_approval", "arguments": string(raw)})
 	}
 	return id, err
 }
@@ -424,7 +431,9 @@ func nullable(s string) any {
 func (m *Manager) LogUpdate(ctx context.Context, id, status, approval, errorText, result string, duration int64) error {
 	_, err := m.db.ExecContext(ctx, `UPDATE tool_call_logs SET status=?,approval=COALESCE(?,approval),error=?,result=?,duration_ms=? WHERE id=?`, status, nullable(approval), nullable(errorText), nullable(result), duration, id)
 	if err == nil {
-		m.publish("tool_call.updated", map[string]any{"id": id, "status": status, "approval": approval, "error": errorText, "result": result, "durationMs": duration})
+		var clientName sql.NullString
+		_ = m.db.QueryRowContext(ctx, "SELECT c.client_name FROM tool_call_logs l LEFT JOIN mcp_connections c ON c.id=l.session_id WHERE l.id=?", id).Scan(&clientName)
+		m.publish("tool_call.updated", map[string]any{"id": id, "clientName": clientName.String, "status": status, "approval": approval, "error": errorText, "result": result, "durationMs": duration})
 	}
 	return err
 }
@@ -432,7 +441,7 @@ func (m *Manager) Logs(ctx context.Context, limit int) ([]map[string]any, error)
 	if limit < 1 || limit > 200 {
 		limit = 50
 	}
-	rows, err := m.db.QueryContext(ctx, `SELECT id,timestamp,request_id,session_id,tool_name,status,approval,duration_ms,arguments,error,result FROM tool_call_logs ORDER BY timestamp DESC,id DESC LIMIT ?`, limit)
+	rows, err := m.db.QueryContext(ctx, `SELECT l.id,l.timestamp,l.request_id,l.session_id,c.client_name,l.tool_name,l.status,l.approval,l.duration_ms,l.arguments,l.error,l.result FROM tool_call_logs l LEFT JOIN mcp_connections c ON c.id=l.session_id ORDER BY l.timestamp DESC,l.id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -440,12 +449,12 @@ func (m *Manager) Logs(ctx context.Context, limit int) ([]map[string]any, error)
 	out := []map[string]any{}
 	for rows.Next() {
 		var id, ts, name, status string
-		var req, sess, approval, args, e, result sql.NullString
+		var req, sess, client, approval, args, e, result sql.NullString
 		var duration sql.NullInt64
-		if err := rows.Scan(&id, &ts, &req, &sess, &name, &status, &approval, &duration, &args, &e, &result); err != nil {
+		if err := rows.Scan(&id, &ts, &req, &sess, &client, &name, &status, &approval, &duration, &args, &e, &result); err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]any{"id": id, "timestamp": ts, "requestId": req.String, "sessionId": sess.String, "toolName": name, "status": status, "approval": approval.String, "durationMs": duration.Int64, "arguments": args.String, "error": e.String, "result": result.String})
+		out = append(out, map[string]any{"id": id, "timestamp": ts, "requestId": req.String, "sessionId": sess.String, "clientName": client.String, "toolName": name, "status": status, "approval": approval.String, "durationMs": duration.Int64, "arguments": args.String, "error": e.String, "result": result.String})
 	}
 	return out, rows.Err()
 }

@@ -103,6 +103,51 @@ func TestBrowserCatalogAndDispatchPayload(t *testing.T) {
 		t.Fatal("non-web URL was accepted")
 	}
 }
+func TestBrowserTypeUsesFiveMinuteExtensionTimeout(t *testing.T) {
+	if browserTypeCommandTimeout != 5*time.Minute {
+		t.Fatalf("browser_type timeout=%s, want %s", browserTypeCommandTimeout, 5*time.Minute)
+	}
+	manager := browserclient.NewManager("token", nil)
+	// A deliberately short manager default proves browser_type overrides the
+	// generic extension-command timeout rather than inheriting it.
+	manager.SetTimeouts(25*time.Millisecond, time.Second)
+	socket := &browserFakeSocket{}
+	manager.Attach(socket, httptest.NewRequest("GET", "http://127.0.0.1/browser/ws", nil))
+	manager.HandleMessage(socket, []byte(`{"type":"auth","token":"token","clientId":"type-client","label":"Type Browser"}`), context.Background())
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: t.TempDir(), Browser: manager})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, callErr := registry.Call(context.Background(), "browser_type", map[string]any{"ref": "e1", "text": "prompt panjang", "client": "Type Browser"})
+		done <- callErr
+	}()
+	deadline := time.Now().Add(time.Second)
+	var command map[string]any
+	for time.Now().Before(deadline) {
+		command = socket.last()
+		if command["method"] == "type" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if command["method"] != "type" {
+		t.Fatalf("browser_type command=%v", command)
+	}
+	time.Sleep(50 * time.Millisecond) // past the manager's 25ms default
+	select {
+	case err := <-done:
+		t.Fatalf("browser_type did not use its extended timeout: %v", err)
+	default:
+	}
+	reply, _ := json.Marshal(map[string]any{"type": "result", "id": command["id"], "ok": true, "result": map[string]any{"ok": true}})
+	manager.HandleMessage(socket, reply, context.Background())
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBrowserTabNewDispatchesExtensionTabsNew(t *testing.T) {
 	manager := browserclient.NewManager("token", nil)
 	manager.SetTimeouts(time.Second, time.Second)

@@ -277,7 +277,10 @@ Checklist implementasi:
 
 ```sh
 toolsmith install
-toolsmith update
+toolsmith install 0.13.7          # exact version; optional leading v
+toolsmith install v0.13.8-nightly.9  # exact nightly/prerelease
+# With an existing install, install VERSION can upgrade or downgrade.
+toolsmith update                  # latest stable release
 toolsmith rollback
 toolsmith start | stop | restart | status | logs
 toolsmith uninstall              # mempertahankan config dan data

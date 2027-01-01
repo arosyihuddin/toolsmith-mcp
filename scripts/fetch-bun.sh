@@ -30,4 +30,7 @@ SOURCE="$(find "$TMP/extracted" -type f -name "$NAME" -print -quit)"
 [[ -n "$SOURCE" ]] || { echo "Bun archive did not contain $NAME" >&2; exit 1; }
 mkdir -p "$(dirname "$DEST")"
 install -m 0755 "$SOURCE" "$DEST"
-"$DEST" --version
+# Release packaging is cross-platform. Never execute the downloaded binary:
+# even host detection can be wrong under emulation or unusual CI runners.
+# The requested version is pinned in the upstream release URL above.
+echo "Fetched Bun ${VERSION} for $GOOS/$GOARCH (binary not executed during packaging)."

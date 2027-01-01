@@ -60,18 +60,7 @@ gh_source="$(find "$TMP/gh" -type f -name "$gh_name" -print -quit)"
 mkdir -p "$DEST"
 install -m 0755 "$ast_source" "$DEST/$ast_name"
 install -m 0755 "$gh_source" "$DEST/$gh_name"
-host_os="$(uname -s | tr '[:upper:]' '[:lower:]')"
-host_arch="$(uname -m)"
-case "$host_os/$host_arch" in
-  linux/x86_64) host_target=linux/amd64 ;;
-  linux/aarch64|linux/arm64) host_target=linux/arm64 ;;
-  darwin/x86_64) host_target=darwin/amd64 ;;
-  darwin/arm64) host_target=darwin/arm64 ;;
-  *) host_target=unknown ;;
-esac
-if [[ "$host_target" == "$GOOS/$GOARCH" ]]; then
-  "$DEST/$ast_name" --version
-  "$DEST/$gh_name" --version
-else
-  echo "Packaged ast-grep ${AST_GREP_VERSION} and GitHub CLI ${GH_VERSION} for $GOOS/$GOARCH (cross-target binaries not executed)."
-fi
+# Do not execute downloaded release binaries during packaging. This script
+# handles cross-architecture targets on a single host, and runtime version
+# checks are not safe or necessary for release archive construction.
+echo "Fetched ast-grep ${AST_GREP_VERSION} and GitHub CLI ${GH_VERSION} for $GOOS/$GOARCH (binaries not executed during packaging)."

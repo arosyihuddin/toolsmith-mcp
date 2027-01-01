@@ -156,8 +156,15 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		if len(args) == 3 && args[1] == "--bundle" {
 			return a.installBundle(args[2])
 		}
+		if len(args) == 2 {
+			tag, err := normalizeReleaseTag(args[1])
+			if err != nil {
+				return err
+			}
+			return a.installVersion(ctx, tag)
+		}
 		if len(args) != 1 {
-			return errors.New("usage: toolsmith install [--bundle DIRECTORY]")
+			return errors.New("usage: toolsmith install [VERSION] | toolsmith install --bundle DIRECTORY")
 		}
 		return a.install(ctx)
 	case "update":
@@ -187,7 +194,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 }
 
 func (a *App) help() {
-	fmt.Fprintln(a.opts.Stdout, "Toolsmith Go CLI\n\nUsage:\n  toolsmith install [--bundle DIRECTORY]\n  toolsmith update\n  toolsmith rollback\n  toolsmith start | stop | restart | status | logs\n  toolsmith uninstall [--purge]\n  toolsmith version\n\nInstall/update verify release assets against SHA256SUMS before replacing files. User data and config are preserved by default.")
+	fmt.Fprintln(a.opts.Stdout, "Toolsmith Go CLI\n\nUsage:\n  toolsmith install [VERSION]\n  toolsmith install --bundle DIRECTORY\n  toolsmith update\n  toolsmith rollback\n  toolsmith start | stop | restart | status | logs\n  toolsmith uninstall [--purge]\n  toolsmith version\n\nInstall/update verify release assets against SHA256SUMS before replacing files. User data and config are preserved by default.")
 }
 
 func (a *App) version() error {
@@ -230,24 +237,47 @@ func (a *App) serviceCommand(command string) error {
 }
 
 func (a *App) install(ctx context.Context) error {
+	return a.installRelease(ctx, "", false)
+}
+
+// installVersion installs the requested release or replaces the current version,
+// allowing the same verified path to perform upgrades and downgrades.
+func (a *App) installVersion(ctx context.Context, tag string) error {
+	_, err := os.Stat(a.binaryPath())
+	installed := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return a.installRelease(ctx, tag, installed)
+}
+
+func (a *App) installRelease(ctx context.Context, tag string, replacing bool) error {
 	if a.opts.GOOS == "linux" {
 		if err := a.ensureUserManager(); err != nil {
 			return err
 		}
 	}
-	if _, err := os.Stat(a.binaryPath()); err == nil {
-		return errors.New("Toolsmith is already installed; use: toolsmith update")
+	if _, err := os.Stat(a.binaryPath()); err == nil && !replacing {
+		return errors.New("Toolsmith is already installed; use: toolsmith install VERSION or toolsmith update")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if err := a.ensureDirectories(); err != nil {
 		return err
 	}
-	stage, info, err := a.downloadRelease(ctx)
+	stage, info, err := a.downloadRelease(ctx, tag)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(filepath.Dir(stage))
-	if err := a.installStage(stage, info, false); err != nil {
+	if replacing && a.isTermux() && a.termuxServiceAvailable() {
+		_ = a.runTermuxCommand("sv", "down", "toolsmith")
+	}
+	if err := a.installStage(stage, info, replacing); err != nil {
 		return err
+	}
+	if replacing {
+		return a.restartAfterRelease(info, "Installed")
 	}
 	if err := a.configureUserPath(); err != nil {
 		return err
@@ -341,25 +371,13 @@ func (a *App) update(ctx context.Context) error {
 	if _, err := os.Stat(a.binaryPath()); err != nil {
 		return errors.New("Toolsmith is not installed; run: toolsmith install")
 	}
-	if a.opts.GOOS == "linux" && !a.isTermux() {
-		if err := a.ensureUserManager(); err != nil {
-			return err
-		}
-	}
-	stage, info, err := a.downloadRelease(ctx)
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(filepath.Dir(stage))
-	if a.isTermux() && a.termuxServiceAvailable() {
-		_ = a.runTermuxCommand("sv", "down", "toolsmith")
-	}
-	if err := a.installStage(stage, info, true); err != nil {
-		return err
-	}
+	return a.installRelease(ctx, "", true)
+}
+
+func (a *App) restartAfterRelease(info releaseInfo, verb string) error {
 	if a.isTermux() {
 		a.configureTermuxService()
-		fmt.Fprintf(a.opts.Stdout, "Updated Toolsmith to %s.\n", info.Version)
+		fmt.Fprintf(a.opts.Stdout, "%s Toolsmith to %s.\n", verb, info.Version)
 	} else if a.opts.GOOS == "linux" {
 		if err := a.systemctl("daemon-reload"); err != nil {
 			return err
@@ -367,9 +385,9 @@ func (a *App) update(ctx context.Context) error {
 		if err := a.systemctl("restart", serviceName); err != nil {
 			return err
 		}
-		fmt.Fprintf(a.opts.Stdout, "Updated Toolsmith to %s and restarted %s. Existing config and data were preserved.\n", info.Version, serviceName)
+		fmt.Fprintf(a.opts.Stdout, "%s Toolsmith to %s and restarted %s. Existing config and data were preserved.\n", verb, info.Version, serviceName)
 	} else {
-		fmt.Fprintf(a.opts.Stdout, "Updated Toolsmith to %s. Existing config and data were preserved; restart the manually running process to load the update.\n", info.Version)
+		fmt.Fprintf(a.opts.Stdout, "%s Toolsmith to %s. Existing config and data were preserved; restart the manually running process to load the update.\n", verb, info.Version)
 	}
 	return nil
 }
@@ -466,27 +484,34 @@ func (a *App) writeUnit() error {
 	return writeAtomic(a.unitPath(), []byte(unit), 0o600)
 }
 
-func (a *App) downloadRelease(ctx context.Context) (string, releaseInfo, error) {
+func (a *App) downloadRelease(ctx context.Context, requestedTag string) (string, releaseInfo, error) {
 	var zero releaseInfo
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, a.opts.APIURL, nil)
+	apiURL := a.opts.APIURL
+	if requestedTag != "" {
+		apiURL = strings.TrimRight(apiURL, "/") + "/tags/" + requestedTag
+		if strings.HasSuffix(a.opts.APIURL, "/latest") {
+			apiURL = strings.TrimSuffix(a.opts.APIURL, "/latest") + "/tags/" + requestedTag
+		}
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return "", zero, err
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
 	response, err := a.opts.HTTPClient.Do(request)
 	if err != nil {
-		return "", zero, fmt.Errorf("fetch latest release: %w", err)
+		return "", zero, fmt.Errorf("fetch release: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", zero, fmt.Errorf("fetch latest release: HTTP %d", response.StatusCode)
+		return "", zero, fmt.Errorf("fetch release: HTTP %d", response.StatusCode)
 	}
 	var rel release
 	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&rel); err != nil {
 		return "", zero, fmt.Errorf("decode release metadata: %w", err)
 	}
-	if rel.Draft || rel.Prerelease || !validTag(rel.TagName) {
-		return "", zero, errors.New("GitHub returned an invalid, draft, or prerelease release")
+	if rel.Draft || !validTag(rel.TagName) || (requestedTag == "" && rel.Prerelease) || (requestedTag != "" && rel.TagName != requestedTag) {
+		return "", zero, errors.New("GitHub returned an invalid, draft, or unexpected release")
 	}
 	version := strings.TrimPrefix(rel.TagName, "v")
 	assetName := fmt.Sprintf("toolsmith_%s_%s_%s.tar.gz", version, a.opts.GOOS, a.opts.GOARCH)
@@ -921,16 +946,49 @@ func (a *App) runCommandQuiet(name string, args ...string) error {
 	return cmd.Run()
 }
 
+func normalizeReleaseTag(version string) (string, error) {
+	version = strings.TrimSpace(version)
+	if strings.HasPrefix(version, "v") {
+		version = strings.TrimPrefix(version, "v")
+	}
+	if !validVersion(version) {
+		return "", fmt.Errorf("invalid version %q: expected MAJOR.MINOR.PATCH with an optional prerelease suffix", version)
+	}
+	return "v" + version, nil
+}
+
 func validTag(tag string) bool {
 	if !strings.HasPrefix(tag, "v") {
 		return false
 	}
-	parts := strings.Split(strings.TrimPrefix(tag, "v"), ".")
+	return validVersion(strings.TrimPrefix(tag, "v"))
+}
+
+func validVersion(version string) bool {
+	core := version
+	if i := strings.IndexByte(core, '-'); i >= 0 {
+		pre := core[i+1:]
+		core = core[:i]
+		if pre == "" {
+			return false
+		}
+		for _, identifier := range strings.Split(pre, ".") {
+			if identifier == "" {
+				return false
+			}
+			for _, r := range identifier {
+				if !(r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r == '-') {
+					return false
+				}
+			}
+		}
+	}
+	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
 		return false
 	}
 	for _, part := range parts {
-		if part == "" {
+		if part == "" || (len(part) > 1 && part[0] == '0') {
 			return false
 		}
 		for _, r := range part {

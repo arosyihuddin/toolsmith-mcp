@@ -191,16 +191,93 @@ func TestLoadConfigAndApplyConfig(t *testing.T) {
 	}
 }
 
-func TestValidTag(t *testing.T) {
-	for _, tag := range []string{"v0.13.7", "v1.0.0"} {
-		if !validTag(tag) {
-			t.Errorf("valid tag rejected: %s", tag)
+func TestNormalizeReleaseTag(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "0.13.7", want: "v0.13.7"},
+		{input: "v0.13.7", want: "v0.13.7"},
+		{input: "0.13.8-nightly.9", want: "v0.13.8-nightly.9"},
+		{input: "v0.13.8-nightly.9", want: "v0.13.8-nightly.9"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got, err := normalizeReleaseTag(tt.input)
+			if err != nil || got != tt.want {
+				t.Fatalf("normalizeReleaseTag(%q) = %q, %v; want %q", tt.input, got, err, tt.want)
+			}
+		})
+	}
+	for _, input := range []string{"", "main", "0.13", "v1.2", "v1.2.3-", "1.2.3+build", "01.2.3", "v1.x.0", "v1.2.3-nightly..9"} {
+		if got, err := normalizeReleaseTag(input); err == nil {
+			t.Errorf("invalid version %q accepted as %q", input, got)
 		}
 	}
-	for _, tag := range []string{"main", "0.13.7", "v1.2", "v1.2.3-rc1", "v1.x.0"} {
-		if validTag(tag) {
-			t.Errorf("invalid tag accepted: %s", tag)
-		}
+}
+
+func TestInstallSpecificVersionDowngradesAndPreservesUserFiles(t *testing.T) {
+	payload := releaseArchive(t, "0.13.7", "v0.13.7", "downgraded-binary")
+	app, server, _, _ := testReleaseApp(t, payload, false)
+	defer server.Close()
+	if err := os.MkdirAll(app.dataDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app.dataDir(), "user-data.db"), []byte("keep-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app.appDir(), "release.json"), []byte("{\"version\":\"0.13.8-nightly.9\",\"commit\":\"newer\",\"ref\":\"v0.13.8-nightly.9\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Run(context.Background(), []string{"install", "0.13.7"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(app.binaryPath())
+	if err != nil || string(got) != "downgraded-binary" {
+		t.Fatalf("binary=%q err=%v", got, err)
+	}
+	config, err := os.ReadFile(app.configFile())
+	if err != nil || string(config) != "keep-this-config\n" {
+		t.Fatalf("config=%q err=%v", config, err)
+	}
+	data, err := os.ReadFile(filepath.Join(app.dataDir(), "user-data.db"))
+	if err != nil || string(data) != "keep-data" {
+		t.Fatalf("data=%q err=%v", data, err)
+	}
+	previous, err := os.ReadFile(app.binaryPath() + ".previous")
+	if err != nil || string(previous) != "old-binary" {
+		t.Fatalf("previous=%q err=%v", previous, err)
+	}
+}
+
+func TestInstallSpecificNightlyVersion(t *testing.T) {
+	payload := releaseArchive(t, "0.13.8-nightly.9", "v0.13.8-nightly.9", "nightly-binary")
+	app, server, _, _ := testReleaseApp(t, payload, false)
+	defer server.Close()
+	if err := app.Run(context.Background(), []string{"install", "v0.13.8-nightly.9"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := app.readInstalledRelease()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Ref != "v0.13.8-nightly.9" || info.Version != "0.13.8-nightly.9" {
+		t.Fatalf("installed release metadata=%+v", info)
+	}
+	binary, err := os.ReadFile(app.binaryPath())
+	if err != nil || string(binary) != "nightly-binary" {
+		t.Fatalf("binary=%q err=%v", binary, err)
+	}
+}
+
+func TestInstallRejectsInvalidVersionBeforeNetworkOrMutation(t *testing.T) {
+	home := t.TempDir()
+	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "darwin", GOARCH: "arm64"})
+	if err := app.Run(context.Background(), []string{"install", "v0.13"}); err == nil || !strings.Contains(err.Error(), "invalid version") {
+		t.Fatalf("invalid version was not rejected: %v", err)
+	}
+	if _, err := os.Stat(app.root()); !os.IsNotExist(err) {
+		t.Fatalf("invalid version mutated installation directory: %v", err)
 	}
 }
 
@@ -278,9 +355,10 @@ func testReleaseApp(t *testing.T, payload testPayload, badChecksum bool) (*App, 
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/release":
+		case "/release", "/release/tags/" + "v" + strings.TrimSuffix(strings.TrimPrefix(strings.Split(payload.assetName, "_")[1], "v"), "_linux_amd64.tar.gz"):
+			tag := "v" + strings.TrimSuffix(strings.Split(payload.assetName, "_")[1], "_linux_amd64.tar.gz")
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(release{TagName: "v0.13.7", Assets: []releaseAsset{{Name: payload.assetName, URL: "http://" + r.Host + "/asset"}, {Name: "SHA256SUMS", URL: "http://" + r.Host + "/sums"}}})
+			_ = json.NewEncoder(w).Encode(release{TagName: tag, Prerelease: strings.Contains(tag, "-"), Assets: []releaseAsset{{Name: payload.assetName, URL: "http://" + r.Host + "/asset"}, {Name: "SHA256SUMS", URL: "http://" + r.Host + "/sums"}}})
 		case "/asset":
 			_, _ = w.Write(payload.archive)
 		case "/sums":

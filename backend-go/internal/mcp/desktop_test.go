@@ -19,7 +19,7 @@ func TestDesktopToolsWithFakeHostCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("hyprctl", "#!/bin/sh\nif [ \"$2\" = clients ]; then printf '[{\\\"class\\\":\\\"kitty\\\"}]'; else printf '{\\\"class\\\":\\\"kitty\\\",\\\"focused\\\":true}'; fi\n")
+	write("hyprctl", "#!/bin/sh\nif [ \"$2\" = clients ]; then printf '%s' '[{\"class\":\"kitty\"}]'; else printf '%s' '{\"class\":\"kitty\",\"focused\":true}'; fi\n")
 	write("grim", "#!/bin/sh\nprintf 'PNG-fixture' > \"$1\"\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	home := filepath.Join(dir, "home")

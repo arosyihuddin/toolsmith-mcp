@@ -55,17 +55,29 @@ type Rule struct {
 	Action         Action      `json:"action"`
 	FallbackAction Action      `json:"fallbackAction"`
 }
+type InputField struct {
+	Path        string   `json:"path"`
+	Type        string   `json:"type"`
+	Required    bool     `json:"required"`
+	Description string   `json:"description,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+}
 type ToolPolicy struct {
-	Name               string  `json:"name"`
-	Risk               string  `json:"risk"`
-	Exposed            bool    `json:"exposed"`
-	Section            Section `json:"section"`
-	Permission         Mode    `json:"permission"`
-	PermissionOverride *Mode   `json:"permissionOverride"`
-	DefaultPermission  *Mode   `json:"defaultPermission"`
-	AlwaysAsk          bool    `json:"alwaysAsk"`
-	CustomRule         Rule    `json:"customRule"`
-	SectionPermission  Mode    `json:"sectionPermission"`
+	Name               string       `json:"name"`
+	Group              string       `json:"group"`
+	Category           string       `json:"category"`
+	Description        string       `json:"description"`
+	InputFields        []InputField `json:"inputFields"`
+	Risk               string       `json:"risk"`
+	Exposed            bool         `json:"exposed"`
+	Section            Section      `json:"section"`
+	Permission         Mode         `json:"permission"`
+	PermissionOverride *Mode        `json:"permissionOverride"`
+	DefaultPermission  *Mode        `json:"defaultPermission"`
+	AlwaysAsk          bool         `json:"alwaysAsk"`
+	CustomRule         Rule         `json:"customRule"`
+	SectionPermission  Mode         `json:"sectionPermission"`
+	SectionCustomRule  Rule         `json:"sectionCustomRule"`
 }
 type Approval struct {
 	ID        string         `json:"id"`
@@ -228,7 +240,7 @@ func (m *Manager) Policy(ctx context.Context, name, risk string) (ToolPolicy, er
 	if overridePtr != nil && *overridePtr == Custom {
 		rule = decodeRule(customRule.String)
 	}
-	return ToolPolicy{Name: name, Risk: risk, Exposed: exposed != 0, Section: sec, Permission: mode, PermissionOverride: overridePtr, DefaultPermission: defaultPtr, AlwaysAsk: always, CustomRule: rule, SectionPermission: Mode(sectionMode)}, nil
+	return ToolPolicy{Name: name, Risk: risk, Exposed: exposed != 0, Section: sec, Permission: mode, PermissionOverride: overridePtr, DefaultPermission: defaultPtr, AlwaysAsk: always, CustomRule: rule, SectionPermission: Mode(sectionMode), SectionCustomRule: decodeRule(sectionRule), InputFields: []InputField{}}, nil
 }
 func (m *Manager) ClearToolPermission(ctx context.Context, name string) error {
 	if err := m.ensureTool(ctx, name); err != nil {

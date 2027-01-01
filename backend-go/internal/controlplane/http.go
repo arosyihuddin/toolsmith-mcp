@@ -13,6 +13,13 @@ import (
 	"sync"
 )
 
+type ToolMetadata struct {
+	Group       string
+	Category    string
+	Description string
+	InputFields []InputField
+}
+
 type API struct {
 	mu            sync.RWMutex
 	upstreamNames map[string]bool
@@ -20,10 +27,11 @@ type API struct {
 	token         string
 	tools         map[string]string
 	fields        map[string]map[string]bool
+	metadata      map[string]ToolMetadata
 }
 
-func NewAPI(m *Manager, token string, tools map[string]string, fields ...map[string]map[string]bool) http.Handler {
-	a := &API{manager: m, token: token, tools: tools, upstreamNames: map[string]bool{}}
+func NewAPI(m *Manager, token string, tools map[string]string, fields ...map[string]map[string]bool) *API {
+	a := &API{manager: m, token: token, tools: tools, upstreamNames: map[string]bool{}, metadata: map[string]ToolMetadata{}}
 	for name := range tools {
 		if strings.Contains(name, "__") {
 			a.upstreamNames[name] = true
@@ -34,6 +42,101 @@ func NewAPI(m *Manager, token string, tools map[string]string, fields ...map[str
 	}
 	return a
 }
+func (a *API) SetCatalogMetadata(metadata map[string]ToolMetadata) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for name, item := range metadata {
+		a.metadata[name] = item
+	}
+}
+
+func groupForTool(name string) string {
+	switch {
+	case name == "read" || name == "write" || name == "edit" || name == "bash" || name == "find" || name == "grep":
+		return "Toolsmith"
+	case name == "system_info" || name == "hardware_info" || name == "capabilities":
+		return "System"
+	case name == "fs_find" || name == "fs_grep":
+		return "Filesystem"
+	case strings.HasPrefix(name, "window_") || name == "app_list" || strings.HasPrefix(name, "mouse_") || strings.HasPrefix(name, "keyboard_") || name == "shortcut" || name == "screenshot":
+		return "Computer"
+	case strings.HasPrefix(name, "brave_container_"):
+		return "Brave"
+	case strings.HasPrefix(name, "tunnel_"):
+		return "Cloudflare Tunnel"
+	case name == "sudo_exec":
+		return "Root Command"
+	case name == "glob":
+		return "Files"
+	case name == "eval":
+		return "Execution"
+	case name == "ast_grep" || name == "ast_edit" || name == "lsp" || name == "debug":
+		return "Code Development"
+	case name == "github":
+		return "GitHub"
+	case strings.HasPrefix(name, "browser_"):
+		return "Browser"
+	default:
+		return "Agent Workflow"
+	}
+}
+
+func categoryForTool(name string) string {
+	switch name {
+	case "system_info", "hardware_info", "capabilities":
+		return "system_diagnostics"
+	case "fs_find", "fs_grep", "read", "glob", "grep", "find":
+		return "files_search"
+	case "edit", "write", "ast_grep", "ast_edit", "lsp", "debug":
+		return "code_development"
+	case "bash", "eval", "sudo_exec":
+		return "terminal_execution"
+	}
+	if strings.HasPrefix(name, "window_") || name == "app_list" || strings.HasPrefix(name, "mouse_") || strings.HasPrefix(name, "keyboard_") || name == "shortcut" || name == "screenshot" {
+		return "desktop_automation"
+	}
+	if strings.HasPrefix(name, "browser_") || strings.HasPrefix(name, "brave_container_") {
+		return "browser_automation"
+	}
+	if strings.HasPrefix(name, "tunnel_") {
+		return "network_tunnels"
+	}
+	if strings.Contains(name, "__") {
+		return "upstream"
+	}
+	return "agent_workflow"
+}
+
+func (a *API) applyMetadata(policy *ToolPolicy) {
+	a.mu.RLock()
+	meta, ok := a.metadata[policy.Name]
+	a.mu.RUnlock()
+	if static, exists := bunToolCatalog[policy.Name]; exists {
+		policy.Group, policy.Category, policy.Description = static.Group, static.Category, static.Description
+	}
+	if ok {
+		if meta.Category != "" {
+			policy.Category = meta.Category
+		}
+		if meta.Group != "" {
+			policy.Group = meta.Group
+		}
+		if meta.Description != "" && policy.Category == "upstream" {
+			policy.Description = meta.Description
+		}
+		policy.InputFields = meta.InputFields
+	}
+	if policy.Category == "" {
+		policy.Category = categoryForTool(policy.Name)
+	}
+	if policy.Group == "" && policy.Category != "upstream" {
+		policy.Group = groupForTool(policy.Name)
+	}
+	if policy.InputFields == nil {
+		policy.InputFields = []InputField{}
+	}
+}
+
 func (a *API) catalogSnapshot() (map[string]string, map[string]map[string]bool) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -55,7 +158,7 @@ func (a *API) refreshUpstreamCatalog(ctx context.Context) {
 	if a.manager == nil || a.manager.db == nil {
 		return
 	}
-	rows, err := a.manager.db.QueryContext(ctx, `SELECT t.exposed_name,t.input_schema,t.annotations FROM upstream_tools t JOIN upstream_servers s ON s.id=t.server_id WHERE s.enabled=1`)
+	rows, err := a.manager.db.QueryContext(ctx, `SELECT t.exposed_name,t.input_schema,t.annotations,t.description,s.name FROM upstream_tools t JOIN upstream_servers s ON s.id=t.server_id `)
 	if err != nil {
 		return
 	}
@@ -64,8 +167,9 @@ func (a *API) refreshUpstreamCatalog(ctx context.Context) {
 	fields := map[string]map[string]bool{}
 	for rows.Next() {
 		var name string
-		var schemaRaw, annotationsRaw sql.NullString
-		if rows.Scan(&name, &schemaRaw, &annotationsRaw) != nil {
+		var schemaRaw, annotationsRaw, descriptionRaw sql.NullString
+		var group string
+		if rows.Scan(&name, &schemaRaw, &annotationsRaw, &descriptionRaw, &group) != nil {
 			continue
 		}
 		var annotations map[string]any
@@ -87,6 +191,48 @@ func (a *API) refreshUpstreamCatalog(ctx context.Context) {
 			names[key] = true
 		}
 		fields[name] = names
+		inputFields := []InputField{}
+		var required []string
+		_ = json.Unmarshal([]byte(schemaRaw.String), &schema)
+		if raw, ok := schema["required"].([]any); ok {
+			for _, item := range raw {
+				if value, ok := item.(string); ok {
+					required = append(required, value)
+				}
+			}
+		}
+		for key, raw := range props {
+			property, _ := raw.(map[string]any)
+			fieldType, _ := property["type"].(string)
+			if fieldType == "" {
+				fieldType = "unknown"
+			}
+			if _, ok := property["enum"].([]any); ok {
+				fieldType = "enum"
+			}
+			field := InputField{Path: key, Type: fieldType}
+			for _, req := range required {
+				if req == key {
+					field.Required = true
+				}
+			}
+			field.Description, _ = property["description"].(string)
+			if values, ok := property["enum"].([]any); ok {
+				for _, value := range values {
+					if str, ok := value.(string); ok {
+						field.Enum = append(field.Enum, str)
+					}
+				}
+			}
+			inputFields = append(inputFields, field)
+		}
+		description := name
+		if descriptionRaw.Valid && descriptionRaw.String != "" {
+			description = descriptionRaw.String
+		}
+		a.mu.Lock()
+		a.metadata[name] = ToolMetadata{Group: group, Category: "upstream", Description: description, InputFields: inputFields}
+		a.mu.Unlock()
 	}
 	if rows.Err() != nil {
 		return
@@ -96,6 +242,7 @@ func (a *API) refreshUpstreamCatalog(ctx context.Context) {
 		if _, ok := tools[old]; !ok {
 			delete(a.tools, old)
 			delete(a.fields, old)
+			delete(a.metadata, old)
 		}
 	}
 	for name, risk := range tools {
@@ -225,6 +372,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]any{"error": e.Error()})
 			return
 		}
+		a.applyMetadata(&p)
 		writeJSON(w, 200, map[string]any{"tool": p})
 	case path == "/api/approvals" && r.Method == http.MethodGet:
 		writeJSON(w, 200, map[string]any{"approvals": a.manager.ListApprovals()})
@@ -283,6 +431,7 @@ func (a *API) toolPolicies(r *http.Request) []ToolPolicy {
 	for name, risk := range catalog {
 		p, e := a.manager.Policy(r.Context(), name, risk)
 		if e == nil {
+			a.applyMetadata(&p)
 			out = append(out, p)
 		}
 	}

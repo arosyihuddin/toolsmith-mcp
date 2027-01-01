@@ -216,7 +216,25 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 				fields[tool.Name][name] = true
 			}
 		}
-		apiHandler = controlplane.NewAPI(policies, token, known, fields)
+		toolAPI := controlplane.NewAPI(policies, token, known, fields)
+		metadata := map[string]controlplane.ToolMetadata{}
+		for _, tool := range registry.List() {
+			inputFields := make([]controlplane.InputField, 0, len(tool.Fields))
+			for name, field := range tool.Fields {
+				fieldType := field.Type
+				if len(field.Enum) > 0 {
+					fieldType = "enum"
+				}
+				if fieldType == "any" || fieldType == "" {
+					fieldType = "unknown"
+				}
+				input := controlplane.InputField{Path: name, Type: fieldType, Required: field.Required, Description: field.Description, Enum: field.Enum}
+				inputFields = append(inputFields, input)
+			}
+			metadata[tool.Name] = controlplane.ToolMetadata{Group: "", Category: "", Description: tool.Description, InputFields: inputFields}
+		}
+		toolAPI.SetCatalogMetadata(metadata)
+		apiHandler = toolAPI
 	}
 	mux.Handle("/api/", apiHandler)
 	mux.Handle("/", files)

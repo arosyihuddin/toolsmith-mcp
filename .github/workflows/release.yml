@@ -21,8 +21,13 @@ jobs:
           go-version: "1.27.5"
           cache-dependency-path: backend-go/go.sum
 
+      - name: Install ripgrep for tests
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
       - name: Test Go backend
         working-directory: backend-go
+        env:
+          TOOLSMITH_ENCRYPTION_KEY: ci-test-encryption-key-0123456789abcdef
         run: go test ./... 2>&1 | tee /tmp/go-test.log; test ${PIPESTATUS[0]} -eq 0 || { grep -A3 -E '^--- FAIL' /tmp/go-test.log | head -60 | while read -r l; do echo "::error::$l"; done; exit 1; }
 
       - name: Vet Go backend

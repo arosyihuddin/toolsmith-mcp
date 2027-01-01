@@ -55,7 +55,7 @@ You stay in charge: every tool can be set to **always allow**, **ask first** or 
 
 ## Quick start
 
-The recommended, fully managed installation is on Linux with systemd (Ubuntu, Debian, Fedora, Arch and most others), plus `curl`, `git`, and `tar`. You do **not** need root or `sudo`. The Go release also includes Windows x64 and macOS Intel/Apple Silicon binaries; their CLI can install, update, roll back and uninstall without systemd, but it does not register an always-on service yet. Start the server manually on those platforms. Some host integrations remain Linux-only: native desktop input is not ported to Windows/macOS, secure filesystem operations are currently Linux-only, and interactive PTY terminals are not implemented on Windows.
+The recommended, fully managed installation is on Linux with systemd (Ubuntu, Debian, Fedora, Arch and most others), plus `curl`, `git`, and `tar`. You do **not** need root or `sudo`. Android is supported through Termux on arm64, using `termux-services` for background startup. The Go release also includes Windows x64 and macOS Intel/Apple Silicon binaries; their CLI can install, update, roll back and uninstall without systemd, but it does not register an always-on service yet. Start the server manually on those platforms. Some host integrations remain Linux-only: native desktop input is not ported to Windows/macOS, secure filesystem operations are currently Linux-only, and interactive PTY terminals are not implemented on Windows.
 
 ### 1. Install
 
@@ -65,7 +65,15 @@ Open a terminal and paste:
 curl -fsSL https://raw.githubusercontent.com/arosyihuddin/toolsmith-mcp/main/install.sh | bash
 ```
 
-When it finishes, the installer prints three things you need in the next step:
+**Android / Termux (arm64):** in the Termux app, paste this one-liner (stable is the default):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/arosyihuddin/toolsmith-mcp/main/install-termux.sh | bash
+```
+
+To install the latest nightly instead, use either `curl -fsSL https://raw.githubusercontent.com/arosyihuddin/toolsmith-mcp/main/install-termux.sh | bash -s -- nightly` or use `curl -fsSL https://raw.githubusercontent.com/arosyihuddin/toolsmith-mcp/main/install-termux.sh | TOOLSMITH_CHANNEL=nightly bash`. The installer installs the required Termux packages (`curl`, `tar`, `coreutils`, and `termux-services`), downloads the Android arm64 release from GitHub, verifies it against `SHA256SUMS`, and installs the verified local bundle. Toolsmith uses Termux packages for Bun and GitHub CLI when needed. The service is managed by `termux-services`; run `toolsmith status` after installation. This path has been tested with a simulated Termux environment, not on a physical Android device.
+
+When it finishes, the Linux installer prints three things you need in the next step:
 
 - the **setup address**, usually `http://127.0.0.1:48765/`;
 - a one-time **setup token**;

@@ -53,6 +53,42 @@ func decodeMap(t *testing.T, r *httptest.ResponseRecorder) map[string]any {
 	return v
 }
 
+func TestBrainStatusSerializesNullableSyncedAsStringOrNull(t *testing.T) {
+	m, store, project := brainTestManager(t)
+	created := brainCall(m, http.MethodPost, "/api/projects/"+project+"/brain/hub", `{"confirm":true,"categories":["knowledge"]}`, "")
+	if created.Code != http.StatusOK {
+		t.Fatalf("hub create %d %s", created.Code, created.Body.String())
+	}
+
+	status := brainCall(m, http.MethodGet, "/api/projects/"+project+"/brain/status", "", "")
+	if status.Code != http.StatusOK {
+		t.Fatalf("status with null synced %d %s", status.Code, status.Body.String())
+	}
+	body := decodeMap(t, status)
+	if synced, ok := body["synced"]; !ok || synced != nil {
+		t.Fatalf("synced should be JSON null, got %#v (%s)", synced, status.Body.String())
+	}
+
+	const syncedAt = "2027-01-01T08:15:31.123Z"
+	if _, err := store.DB().Exec("UPDATE brain_links SET synced=? WHERE project=?", syncedAt, project); err != nil {
+		t.Fatal(err)
+	}
+	status = brainCall(m, http.MethodGet, "/api/projects/"+project+"/brain/status", "", "")
+	if status.Code != http.StatusOK {
+		t.Fatalf("status with synced timestamp %d %s", status.Code, status.Body.String())
+	}
+	body = decodeMap(t, status)
+	if synced, ok := body["synced"]; !ok || synced != syncedAt {
+		t.Fatalf("synced should be ISO string %q, got %#v (%s)", syncedAt, synced, status.Body.String())
+	}
+	if strings.Contains(status.Body.String(), `"String"`) || strings.Contains(status.Body.String(), `"Valid"`) {
+		t.Fatalf("sql.Null* internals leaked into status response: %s", status.Body.String())
+	}
+	if _, ok := body["checkpoint"]; ok {
+		t.Fatalf("internal checkpoint must not be exposed: %s", status.Body.String())
+	}
+}
+
 func TestBrainHubInvitePreviewJoinAndJournalExchange(t *testing.T) {
 	m, store, project := brainTestManager(t)
 	created := brainCall(m, http.MethodPost, "/api/projects/"+project+"/brain/hub", `{"confirm":true,"categories":["decision","knowledge"]}`, "")

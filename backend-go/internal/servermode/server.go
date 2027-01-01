@@ -121,7 +121,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && route == "ports":
 		result, err = h.ports(r.Context())
 	case r.Method == "GET" && route == "nginx/summary":
-		result, err = h.nginxSummary(r.Context(), r.URL.Query().Get("id"))
+		id := r.URL.Query().Get("id")
+		if id == "" {
+			status = http.StatusBadRequest
+			err = fmt.Errorf("Parameter id wajib")
+		} else {
+			result, err = h.nginxSummary(r.Context(), id)
+		}
 	case (r.Method == "GET" || r.Method == "PUT") && route == "log-files":
 		result, err = h.logFiles(w, r)
 	case r.Method == "GET" && route == "schedule":
@@ -238,41 +244,30 @@ func (h *Handler) collect(ctx context.Context, source string, all bool) ([]servi
 		if !available("systemctl") {
 			return items, false, fmt.Errorf("systemd tidak tersedia")
 		}
-		out, err := runSystemctl(ctx, "system", 8*time.Second, "list-units", "--all", "--type=service", "--no-legend", "--no-pager")
+		out, err := runSystemctl(ctx, "system", 8*time.Second, "list-units", "--all", "--type=service", "--no-legend", "--no-pager", "--plain")
 		if err != nil {
 			return items, true, err
 		}
 		sc := bufio.NewScanner(strings.NewReader(out))
 		for sc.Scan() {
-			f := strings.Fields(sc.Text())
-			if len(f) < 4 {
+			unit, active, sub, desc, ok := parseSystemdUnitLine(sc.Text())
+			if !ok {
 				continue
-			}
-			unit, load, active, sub := f[0], f[1], f[2], f[3]
-			desc := ""
-			if len(f) > 4 {
-				desc = strings.Join(f[4:], " ")
 			}
 			status := systemdUnitStatus(active, sub)
 			if !all && active == "inactive" && sub != "failed" || !all && sub == "exited" {
 				continue
 			}
 			items = append(items, service{ID: "systemd:system:" + unit, Source: "systemd", Name: unescapeSystemdUnit(unit), Description: desc, Status: status, State: active + "/" + sub, Group: "system", Ports: []port{}, HasLogs: true})
-			_ = load
 		}
 		if available("systemctl") {
-			userOut, e := runSystemctl(ctx, "user", 8*time.Second, "list-units", "--all", "--type=service", "--no-legend", "--no-pager")
+			userOut, e := runSystemctl(ctx, "user", 8*time.Second, "list-units", "--all", "--type=service", "--no-legend", "--no-pager", "--plain")
 			if e == nil {
 				sc := bufio.NewScanner(strings.NewReader(userOut))
 				for sc.Scan() {
-					f := strings.Fields(sc.Text())
-					if len(f) < 4 {
+					unit, active, sub, desc, ok := parseSystemdUnitLine(sc.Text())
+					if !ok {
 						continue
-					}
-					unit, active, sub := f[0], f[2], f[3]
-					desc := ""
-					if len(f) > 4 {
-						desc = strings.Join(f[4:], " ")
 					}
 					status := systemdUnitStatus(active, sub)
 					if all || (active != "inactive" && sub != "exited") || sub == "failed" {
@@ -368,18 +363,66 @@ func nginxConfig(ctx context.Context) (string, string, error) {
 	raw, err := run(ctx, 12*time.Second, "nginx", args...)
 	return raw, path, err
 }
+func nginxHTTPDirective(raw, name string) string {
+	inHTTP := false
+	depth := 0
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSpace(strings.SplitN(rawLine, "#", 2)[0])
+		if line == "" {
+			continue
+		}
+		if !inHTTP {
+			if strings.HasPrefix(line, "http ") && strings.Contains(line, "{") {
+				inHTTP = true
+				depth = strings.Count(line, "{") - strings.Count(line, "}")
+			}
+			continue
+		}
+		if depth == 1 {
+			fields := strings.Fields(strings.TrimSuffix(line, ";"))
+			if len(fields) >= 2 && fields[0] == name {
+				return strings.Trim(fields[1], "\"'")
+			}
+		}
+		depth += strings.Count(line, "{") - strings.Count(line, "}")
+		if depth <= 0 {
+			break
+		}
+	}
+	return ""
+}
+
+func nginxLogPath(value, configPath, fallback string) string {
+	value = strings.TrimSpace(strings.SplitN(value, " ", 2)[0])
+	if value == "" || value == "off" || strings.HasPrefix(value, "syslog:") || value == "stderr" {
+		return fallback
+	}
+	if filepath.IsAbs(value) {
+		return filepath.Clean(value)
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(configPath), value))
+}
+
 func parseNginxSites(raw string) []nginxSite {
 	sites := []nginxSite{}
+	defaultAccess := nginxHTTPDirective(raw, "access_log")
+	defaultError := nginxHTTPDirective(raw, "error_log")
+	if defaultAccess == "" {
+		defaultAccess = "/var/log/nginx/access.log"
+	}
+	if defaultError == "" {
+		defaultError = "/var/log/nginx/error.log"
+	}
 	active := false
 	depth := 0
-	site := nginxSite{Listen: 80, AccessLog: "/var/log/nginx/access.log", ErrorLog: "/var/log/nginx/error.log"}
+	site := nginxSite{Listen: 80, AccessLog: defaultAccess, ErrorLog: defaultError}
 	for _, rawLine := range strings.Split(raw, "\n") {
 		line := strings.TrimSpace(strings.SplitN(rawLine, "#", 2)[0])
 		if !active {
 			if strings.HasPrefix(line, "server ") && strings.Contains(line, "{") {
 				active = true
 				depth = 1
-				site = nginxSite{Listen: 80, AccessLog: "/var/log/nginx/access.log", ErrorLog: "/var/log/nginx/error.log"}
+				site = nginxSite{Listen: 80, AccessLog: defaultAccess, ErrorLog: defaultError}
 			}
 			continue
 		}
@@ -489,6 +532,19 @@ func composeGroup(labels string) string {
 }
 func runSystemctl(ctx context.Context, scope string, timeout time.Duration, args ...string) (string, error) {
 	return runWithEnv(ctx, timeout, systemdScopeEnv(scope), "systemctl", append(systemdScopeArgs(scope), args...)...)
+}
+
+// parseSystemdUnitLine parses one `systemctl list-units --type=service` row.
+// Failed or not-found units may carry a leading status glyph (● × *), which is skipped.
+func parseSystemdUnitLine(line string) (unit, active, sub, desc string, ok bool) {
+	f := strings.Fields(line)
+	if len(f) > 0 && !strings.Contains(f[0], ".") {
+		f = f[1:]
+	}
+	if len(f) < 4 || !strings.HasSuffix(f[0], ".service") {
+		return "", "", "", "", false
+	}
+	return f[0], f[2], f[3], strings.Join(f[4:], " "), true
 }
 func systemdUnitStatus(active, sub string) string {
 	if active == "failed" || sub == "failed" {
@@ -2089,11 +2145,31 @@ func (h *Handler) nginxSummary(ctx context.Context, id string) (any, error) {
 	if id == "" {
 		return nil, fmt.Errorf("Parameter id wajib")
 	}
-	path := "/var/log/nginx/access.log"
-	if strings.HasPrefix(id, "nginx:site:") {
-		if site, _, err := nginxSiteForID(ctx, id); err == nil {
-			path = site.AccessLog
+	if strings.HasPrefix(id, "systemd:") || strings.HasPrefix(id, "docker:") || strings.HasPrefix(id, "pm2:") {
+		return nil, fmt.Errorf("Service ini tidak punya access log nginx")
+	}
+	if id != "nginx:server" && !strings.HasPrefix(id, "nginx:site:") {
+		return nil, fmt.Errorf("ID service tidak dikenal: %s", id)
+	}
+	if !available("nginx") {
+		if strings.HasPrefix(id, "nginx:site:") {
+			return nil, fmt.Errorf("Site nginx tidak ditemukan")
 		}
+		return nil, fmt.Errorf("Service ini tidak punya access log nginx")
+	}
+	config, configPath, configErr := nginxConfig(ctx)
+	if configErr != nil && config == "" {
+		return nil, configErr
+	}
+	path := nginxLogPath(nginxHTTPDirective(config, "access_log"), configPath, "/var/log/nginx/access.log")
+	if strings.HasPrefix(id, "nginx:site:") {
+		site, _, err := nginxSiteForID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		path = nginxLogPath(site.AccessLog, configPath, path)
+	} else if id != "nginx:server" {
+		return nil, fmt.Errorf("ID service tidak dikenal")
 	}
 	raw, err := tailFile(path, 5000)
 	if err != nil {

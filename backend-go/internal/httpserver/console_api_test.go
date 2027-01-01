@@ -47,6 +47,28 @@ func mustExec(t *testing.T, store *database.Store, query string, args ...any) {
 	}
 }
 
+func TestDashboardCPUSamplerUsesPreviousRequestSample(t *testing.T) {
+	var sampler dashboardCPUSampler
+	if got := sampler.usagePercent(cpuTicks{total: 100, idle: 60}); got != 0 {
+		t.Fatalf("first sample usage = %v, want 0", got)
+	}
+	if got := sampler.usagePercent(cpuTicks{total: 200, idle: 110}); got != 50 {
+		t.Fatalf("second sample usage = %v, want 50", got)
+	}
+	if got := sampler.usagePercent(cpuTicks{total: 300, idle: 110}); got != 100 {
+		t.Fatalf("fully busy sample usage = %v, want 100", got)
+	}
+	if got := sampler.usagePercent(cpuTicks{total: 400, idle: 220}); got != 0 {
+		t.Fatalf("idle sample usage = %v, want 0", got)
+	}
+	// Counter reset or inconsistent idle ticks must never produce invalid values.
+	for _, sample := range []cpuTicks{{total: 10, idle: 5}, {total: 500, idle: 600}} {
+		if got := sampler.usagePercent(sample); got < 0 || got > 100 {
+			t.Fatalf("usage after invalid sample = %v, want range [0,100]", got)
+		}
+	}
+}
+
 func TestDashboardTelemetryAndApprovals(t *testing.T) {
 	call, _ := consoleFixture(t)
 	out := call("GET", "/api/dashboard", "", 200)

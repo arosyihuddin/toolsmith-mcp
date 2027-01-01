@@ -275,7 +275,7 @@ func (m *Manager) readProject(w http.ResponseWriter, r *http.Request, project, a
 		if linkErr != nil {
 			jsonResponse(w, 200, map[string]any{"protocol": 1, "mode": "local", "pending": 0, "conflicts": 0})
 		} else {
-			jsonResponse(w, 200, map[string]any{"protocol": 1, "mode": l.Mode, "project": project, "brain": l.Brain, "replica": l.Replica, "categories": l.Categories, "state": l.State, "cursor": l.Cursor, "synced": l.Synced, "pending": pending, "conflicts": conflicts, "pullOnly": l.PullOnly})
+			jsonResponse(w, 200, map[string]any{"protocol": 1, "mode": l.Mode, "project": project, "brain": l.Brain, "replica": l.Replica, "categories": l.Categories, "state": l.State, "cursor": l.Cursor, "synced": nullableSQLString(l.Synced), "pending": pending, "conflicts": conflicts, "pullOnly": l.PullOnly})
 		}
 	case "history":
 		kind := r.URL.Query().Get("kind")
@@ -1020,6 +1020,13 @@ func (m *Manager) ServeHub(w http.ResponseWriter, r *http.Request, action string
 		fail(w, 404, "Tidak ditemukan")
 	}
 }
+func nullableSQLString(s sql.NullString) any {
+	if !s.Valid {
+		return nil
+	}
+	return s.String
+}
+
 func nullable(s *string) any {
 	if s == nil {
 		return nil
@@ -1578,13 +1585,47 @@ func (m *Manager) lockProjectSync(project string) func() {
 func (m *Manager) sync(ctx context.Context, l Link) (any, error) {
 	unlock := m.lockProjectSync(l.Project)
 	defer unlock()
-	result, err := m.syncOnce(ctx, l)
-	if err != nil && l.State != "disconnecting" {
-		if current, linkErr := m.link(l.Project); linkErr == nil && current.Replica == l.Replica && current.State == l.State {
-			_, _ = m.db.ExecContext(ctx, "UPDATE brain_links SET state='rejected' WHERE project=? AND replica=?", l.Project, l.Replica)
+	if err := m.normalizePendingParentArrays(ctx, l); err != nil {
+		return nil, err
+	}
+	current := l
+	for attempts := 0; attempts < 1024; attempts++ {
+		result, err := m.syncOnce(ctx, current)
+		if err != nil {
+			var statusErr *hubStatusError
+			if errors.As(err, &statusErr) && statusErr.status == http.StatusConflict && current.State != "disconnecting" {
+				// Bun returns 409 when a pending change references a parent
+				// revision absent from its journal. Reissue only that causal
+				// ancestor closure, then resume the same paginated exchange.
+				changed, repairErr := m.rebasePendingChanges(ctx, current)
+				if repairErr != nil {
+					return nil, repairErr
+				}
+				if changed {
+					current, err = m.link(l.Project)
+					if err != nil {
+						return nil, err
+					}
+					continue
+				}
+			}
+			if current.State != "disconnecting" {
+				if latest, linkErr := m.link(l.Project); linkErr == nil && latest.Replica == l.Replica && latest.State == current.State {
+					_, _ = m.db.ExecContext(ctx, "UPDATE brain_links SET state='rejected' WHERE project=? AND replica=?", l.Project, l.Replica)
+				}
+			}
+			return nil, err
+		}
+		status, _ := result.(map[string]any)
+		if status["state"] != "pending" {
+			return result, nil
+		}
+		current, err = m.link(l.Project)
+		if err != nil {
+			return nil, err
 		}
 	}
-	return result, err
+	return nil, errors.New("Brain sync exceeded page limit")
 }
 
 func (m *Manager) syncOnce(ctx context.Context, l Link) (any, error) {

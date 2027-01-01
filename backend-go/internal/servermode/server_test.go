@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -126,11 +127,30 @@ echo 'tcp LISTEN 0 128 0.0.0.0:3000 0.0.0.0:* users:(("node",pid=321,fd=4))'`)
 	if logs.Code != 200 || !strings.Contains(logs.Body.String(), "hello world") {
 		t.Fatalf("logs=%d %s", logs.Code, logs.Body.String())
 	}
+	available := request(h, http.MethodGet, "/api/server/actions/available?id=systemd%3Asystem%3Ademo.service", "")
+	if available.Code != 200 || !strings.Contains(available.Body.String(), `"actions"`) {
+		t.Fatalf("available actions=%d %s", available.Code, available.Body.String())
+	}
 	ports := request(h, http.MethodGet, "/api/server/ports", "")
 	if ports.Code != 200 || !strings.Contains(ports.Body.String(), "3000") {
 		t.Fatalf("ports=%d %s", ports.Code, ports.Body.String())
 	}
 }
+func TestServerModeRequiredServiceIDsMatchTypeScriptContract(t *testing.T) {
+	h, _ := serverTest(t)
+	for _, path := range []string{
+		"/api/server/service",
+		"/api/server/logs",
+		"/api/server/nginx/summary",
+		"/api/server/actions/available",
+	} {
+		rec := request(h, http.MethodGet, path, "")
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "id") {
+			t.Errorf("%s: got %d %s, want 400 mentioning id", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestServerModeAuthAndSettings(t *testing.T) {
 	h, _ := serverTest(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/server/actions/settings", nil)
@@ -339,6 +359,23 @@ func TestServerModeLogStreamOnlySendsNewLines(t *testing.T) {
 	}
 }
 
+func TestNginxSummaryMatchesTypeScriptWhenNginxIsUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	h, _ := serverTest(t)
+	cases := []struct{ id, message string }{
+		{"nginx:server", "Service ini tidak punya access log nginx"},
+		{"systemd:system:nginx.service", "Service ini tidak punya access log nginx"},
+		{"nginx:site:missing.test@80", "Site nginx tidak ditemukan"},
+	}
+	for _, tc := range cases {
+		rec := request(h, http.MethodGet, "/api/server/nginx/summary?id="+tc.id, "")
+		if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), `"error":"`+tc.message+`"`) {
+			t.Errorf("%s: got %d %s", tc.id, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestNginxSummaryUsesConfiguredAccessLog(t *testing.T) {
 	dir := t.TempDir()
 	access := filepath.Join(dir, "access.log")
@@ -365,6 +402,35 @@ func TestNginxSummaryUsesConfiguredAccessLog(t *testing.T) {
 	errors := summary["topErrorPaths"].([]map[string]any)
 	if len(errors) != 1 || errors[0]["status"] != 502 {
 		t.Fatalf("errors=%+v", errors)
+	}
+}
+
+func TestNginxSummaryUsesHTTPLevelAccessLogForServerAndInheritedSite(t *testing.T) {
+	dir := t.TempDir()
+	access := filepath.Join(dir, "logs", "access.log")
+	if err := os.MkdirAll(filepath.Dir(access), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(access, []byte("203.0.113.7 - - [01/Jan/2027:10:00:00 +0700] \"GET /health HTTP/1.1\" 200 42 \"-\" \"test\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "nginx.conf")
+	if err := os.WriteFile(config, []byte("http {\n access_log logs/access.log;\n server {\n  listen 8080;\n  server_name demo.test;\n }\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeCommand(t, dir, "nginx", `cat "$TEST_NGINX_CONF"`)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_NGINX_CONF", config)
+	t.Setenv("TOOLSMITH_NGINX_CONF", config)
+	h, _ := serverTest(t)
+	for _, id := range []string{"nginx:server", "nginx:site:demo.test@8080"} {
+		result, err := h.nginxSummary(context.Background(), id)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if got := result.(map[string]any)["requests"]; got != 1 {
+			t.Fatalf("%s requests=%v", id, got)
+		}
 	}
 }
 
@@ -545,5 +611,47 @@ func TestProcessStopRejectsProtectedProcess(t *testing.T) {
 	rec := request(h, http.MethodPost, "/api/server/processes/stop", string(body))
 	if rec.Code == 200 || !strings.Contains(rec.Body.String(), "PID 1") {
 		t.Fatalf("protected process stop=%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSystemdFailedUnitBulletRowsKeepUnitNames(t *testing.T) {
+	dir := t.TempDir()
+	fakeCommand(t, dir, "systemctl", `if [ "$1" = "--user" ]; then
+  if [ "$2" = "list-units" ]; then
+    echo '● user-one.service loaded failed failed User one'
+    echo '× user-two.service loaded failed failed User two'
+  fi
+  exit 0
+fi
+if [ "$1" = "list-units" ]; then
+  echo '● one.service loaded failed failed One'
+  echo '● two.service not-found inactive dead two.service'
+  echo '* three.service loaded failed failed Three'
+  echo '  demo.service loaded active running Demo service'
+fi
+exit 0`)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	h, _ := serverTest(t)
+	items, _, err := h.collect(context.Background(), "systemd", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, s := range items {
+		if _, dup := got[s.ID]; dup {
+			t.Fatalf("duplicate id %q", s.ID)
+		}
+		got[s.ID] = s.Name + "|" + s.State + "|" + s.Description
+	}
+	want := map[string]string{
+		"systemd:system:one.service":    "one.service|failed/failed|One",
+		"systemd:system:two.service":    "two.service|inactive/dead|two.service",
+		"systemd:system:three.service":  "three.service|failed/failed|Three",
+		"systemd:system:demo.service":   "demo.service|active/running|Demo service",
+		"systemd:user:user-one.service": "user-one.service|failed/failed|User one",
+		"systemd:user:user-two.service": "user-two.service|failed/failed|User two",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("services=%v", got)
 	}
 }

@@ -18,6 +18,18 @@ import (
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
 )
 
+type watchDataError struct {
+	Status int `json:"status"`
+	Data   any `json:"data,omitempty"`
+}
+
+type watchDataEvent struct {
+	Topic string          `json:"topic"`
+	Data  any             `json:"data,omitempty"`
+	Error *watchDataError `json:"error,omitempty"`
+	At    string          `json:"at"`
+}
+
 type SnapshotFunc func(context.Context, string) (int, any, error)
 type watchRule struct{ every time.Duration }
 type watchSession struct{ topics map[string]watchRule }
@@ -92,6 +104,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	// watch.data is emitted by collector goroutines while the stream loop also
+	// writes telemetry, process metrics, bus events and pings. net/http's
+	// ResponseWriter is not safe for concurrent writes; serialize every frame
+	// or concurrent SSE frames can interleave and disappear in EventSource.
+	var writeMu sync.Mutex
+	sendEvent := func(event string, data any) bool {
+		select {
+		case <-r.Context().Done():
+			return false
+		default:
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		select {
+		case <-r.Context().Done():
+			return false
+		default:
+		}
+		return send(w, flusher, event, data)
+	}
 	eventsCh, unsubscribe := h.bus.SubscribeDashboard()
 	defer unsubscribe()
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -106,25 +138,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	streamID := fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:16])
 	h.mu.Lock()
 	h.watches[streamID] = &watchSession{topics: map[string]watchRule{}}
-	h.senders[streamID] = func(event string, data any) bool { return send(w, flusher, event, data) }
+	h.senders[streamID] = sendEvent
 	h.mu.Unlock()
 	defer h.closeWatchStream(streamID)
-	if !send(w, flusher, "stream.ready", map[string]any{"id": streamID, "watch": true}) {
+	if !sendEvent("stream.ready", map[string]any{"id": streamID, "watch": true}) {
 		return
 	}
 	var approvals any = []any{}
 	if h.policy != nil {
 		approvals = h.policy.ListApprovals()
 	}
-	if !send(w, flusher, "dashboard.snapshot", map[string]any{"approvals": approvals, "toolCallsToday": calls}) {
+	if !sendEvent("dashboard.snapshot", map[string]any{"approvals": approvals, "toolCallsToday": calls}) {
 		return
 	}
-	h.sendTelemetry(r.Context(), func(event string, data any) bool { return send(w, flusher, event, data) })
+	h.sendTelemetry(r.Context(), sendEvent)
 	telemetryTick := time.NewTicker(2 * time.Second)
 	defer telemetryTick.Stop()
 	processMetricsTick := time.NewTicker(time.Second)
 	defer processMetricsTick.Stop()
-	h.sendProcessMetrics(r.Context(), func(event string, data any) bool { return send(w, flusher, event, data) })
+	h.sendProcessMetrics(r.Context(), sendEvent)
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	watchTick := time.NewTicker(time.Second)
@@ -136,13 +168,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-h.bus.Done():
 			return
 		case event := <-eventsCh:
-			if !send(w, flusher, event.Type, event.Data) {
+			if !sendEvent(event.Type, event.Data) {
 				return
 			}
 		case <-processMetricsTick.C:
-			h.sendProcessMetrics(r.Context(), func(event string, data any) bool { return send(w, flusher, event, data) })
+			h.sendProcessMetrics(r.Context(), sendEvent)
 		case now := <-ping.C:
-			if !send(w, flusher, "ping", map[string]string{"time": now.UTC().Format(time.RFC3339Nano)}) {
+			if !sendEvent("ping", map[string]string{"time": now.UTC().Format(time.RFC3339Nano)}) {
 				return
 			}
 		case now := <-watchTick.C:
@@ -250,7 +282,7 @@ func (h *Handler) serveWatch(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, 400, "Topik harus array (maksimal 16)")
 		return
 	}
-	rules := map[string]time.Duration{"/api/dashboard": 5 * time.Second, "/api/server/overview": 5 * time.Second, "/api/server/processes": 3 * time.Second, "/api/server/ports": 10 * time.Second, "/api/server/schedule": 30 * time.Second, "/api/server/disk": 30 * time.Second, "/api/processes": 3 * time.Second, "/api/processes/memory": 10 * time.Second, "/api/tunnels": 5 * time.Second, "/api/upstream": 10 * time.Second, "/api/logs": 15 * time.Second, "/api/mcp/connections": 10 * time.Second, "/api/remote-desktop": 10 * time.Second, "/api/workspace/git-status": 15 * time.Second}
+	rules := map[string]time.Duration{"/api/dashboard": 5 * time.Second, "/api/shortcuts": 5 * time.Second, "/api/server/overview": 5 * time.Second, "/api/server/processes": 3 * time.Second, "/api/server/ports": 10 * time.Second, "/api/server/schedule": 30 * time.Second, "/api/server/disk": 30 * time.Second, "/api/processes": 3 * time.Second, "/api/processes/memory": 10 * time.Second, "/api/tunnels": 5 * time.Second, "/api/upstream": 10 * time.Second, "/api/logs": 15 * time.Second, "/api/mcp/connections": 10 * time.Second, "/api/remote-desktop": 10 * time.Second, "/api/workspace/git-status": 15 * time.Second}
 	wanted := map[string]watchRule{}
 	for _, raw := range body.Topics {
 		if len(raw) > 1000 || !strings.HasPrefix(raw, "/") {
@@ -419,14 +451,16 @@ func (h *Handler) collectWatchTopic(ctx context.Context, topic string) {
 	h.mu.Unlock()
 	status, data, err := snapshot(ctx, topic)
 	now := time.Now().UTC()
-	var event any
+	var event watchDataEvent
 	var key string
+	event.Topic = topic
+	event.At = now.Format(time.RFC3339Nano)
 	if err != nil {
-		event = map[string]any{"topic": topic, "error": map[string]any{"status": 500, "data": map[string]string{"error": err.Error()}}, "at": now.Format(time.RFC3339Nano)}
+		event.Error = &watchDataError{Status: http.StatusInternalServerError, Data: map[string]string{"error": err.Error()}}
 	} else if status >= 400 {
-		event = map[string]any{"topic": topic, "error": map[string]any{"status": status, "data": data}, "at": now.Format(time.RFC3339Nano)}
+		event.Error = &watchDataError{Status: status, Data: data}
 	} else {
-		event = map[string]any{"topic": topic, "data": data, "at": now.Format(time.RFC3339Nano)}
+		event.Data = data
 	}
 	encoded, _ := json.Marshal(data)
 	if err != nil {

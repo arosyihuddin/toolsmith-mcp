@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -271,6 +272,221 @@ func (s *syncScheduler) openWatch(ctx context.Context, link Link) (bool, int) {
 		}
 	}
 }
+
+// normalizePendingParentArrays keeps the wire representation compatible with
+// the Bun schema: parents is always an array, including for root revisions.
+func (m *Manager) normalizePendingParentArrays(ctx context.Context, link Link) error {
+	rows, err := m.db.QueryContext(ctx, "SELECT revision,payload FROM brain_events WHERE project=? AND brain=? AND pending=1", link.Project, link.Brain)
+	if err != nil {
+		return err
+	}
+	type pendingPayload struct {
+		revision string
+		event    Change
+	}
+	updates := make([]pendingPayload, 0)
+	for rows.Next() {
+		var revision, raw string
+		var event Change
+		if err = rows.Scan(&revision, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		if err = json.Unmarshal([]byte(raw), &event); err != nil {
+			rows.Close()
+			return err
+		}
+		if event.Parents == nil {
+			event.Parents = []string{}
+			updates = append(updates, pendingPayload{revision: revision, event: event})
+		}
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, update := range updates {
+		if _, err = m.db.ExecContext(ctx, "UPDATE brain_events SET payload=? WHERE project=? AND brain=? AND revision=?", string(mustJSON(update.event)), link.Project, link.Brain, update.revision); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rebasePendingChanges finds missing parent revisions in the hub journal and
+// reissues only the local ancestor closure needed by pending changes. Original
+// local rows are retained; superseded pending rows are made non-pending.
+func (m *Manager) rebasePendingChanges(ctx context.Context, link Link) (bool, error) {
+	remoteByItem := map[string]map[string]bool{}
+	cursor := int64(0)
+	var checkpoint any
+	for {
+		body := map[string]any{"brain": link.Brain, "replica": link.Replica, "cursor": cursor, "checkpoint": checkpoint, "changes": []Change{}}
+		raw, err := remote(link.Endpoint, "exchange", link.Credential, body)
+		if err != nil {
+			return false, err
+		}
+		var result page
+		if err = json.Unmarshal(raw, &result); err != nil || result.Brain != link.Brain {
+			return false, errors.New("invalid hub journal while rebasing pending changes")
+		}
+		if result.More && len(result.Entries) == 0 {
+			return false, errors.New("empty hub journal page while rebasing pending changes")
+		}
+		for _, entry := range result.Entries {
+			if entry.Seq <= cursor || !allowed(link, entry.Event.Kind) || unsafe(entry.Event.Author+string(entry.Event.Value)) {
+				return false, errors.New("invalid hub event while rebasing pending changes")
+			}
+			item := entry.Event.Kind + ":" + entry.Event.ID
+			if remoteByItem[item] == nil {
+				remoteByItem[item] = map[string]bool{}
+			}
+			remoteByItem[item][entry.Event.Revision] = true
+			cursor, checkpoint = entry.Seq, entry.Event.Revision
+		}
+		if !result.More {
+			break
+		}
+	}
+
+	rows, err := m.db.QueryContext(ctx, "SELECT payload,pending FROM brain_events WHERE project=? AND brain=? ORDER BY seq", link.Project, link.Brain)
+	if err != nil {
+		return false, err
+	}
+	localByRevision := map[string]Change{}
+	pending := make([]Change, 0)
+	pendingByRevision := map[string]bool{}
+	for rows.Next() {
+		var raw string
+		var isPending int
+		var event Change
+		if err = rows.Scan(&raw, &isPending); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if err = json.Unmarshal([]byte(raw), &event); err != nil {
+			rows.Close()
+			return false, err
+		}
+		localByRevision[event.Revision] = event
+		if isPending == 1 {
+			pending = append(pending, event)
+			pendingByRevision[event.Revision] = true
+		}
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+
+	replacements := map[string]string{}
+	visiting := map[string]bool{}
+	changed := false
+	var ensure func(string, string) (string, error)
+	ensure = func(revision, item string) (string, error) {
+		if remoteByItem[item][revision] {
+			return revision, nil
+		}
+		if replacement, ok := replacements[revision]; ok {
+			return replacement, nil
+		}
+		event, ok := localByRevision[revision]
+		if !ok || event.Kind+":"+event.ID != item {
+			return "", fmt.Errorf("missing local parent revision %s for %s", revision, item)
+		}
+		if visiting[revision] {
+			return "", errors.New("cyclic Brain revision ancestry")
+		}
+		visiting[revision] = true
+		parents := append([]string{}, event.Parents...)
+		parentsChanged := event.Parents == nil
+		for i, parent := range parents {
+			mapped, mapErr := ensure(parent, item)
+			if mapErr != nil {
+				return "", mapErr
+			}
+			if mapped != parent {
+				parents[i], parentsChanged = mapped, true
+			}
+		}
+		delete(visiting, revision)
+		if pendingByRevision[revision] && event.Origin == link.Replica && !parentsChanged {
+			return revision, nil
+		}
+		if pendingByRevision[revision] && event.Origin == link.Replica && event.Parents == nil && len(parents) == 0 {
+			event.Parents = []string{}
+			if _, err := m.db.ExecContext(ctx, "UPDATE brain_events SET payload=? WHERE project=? AND brain=? AND revision=?", string(mustJSON(event)), link.Project, link.Brain, revision); err != nil {
+				return "", err
+			}
+			localByRevision[revision] = event
+			changed = true
+			return revision, nil
+		}
+		originalRevision := event.Revision
+		event.Revision = uuid.NewString()
+		event.Origin = link.Replica
+		event.Parents = parents
+		if err := m.append(link.Project, link.Brain, event, true, true); err != nil {
+			return "", err
+		}
+		if pendingByRevision[originalRevision] {
+			if _, err := m.db.ExecContext(ctx, "UPDATE brain_events SET pending=0 WHERE project=? AND brain=? AND revision=?", link.Project, link.Brain, originalRevision); err != nil {
+				return "", err
+			}
+			pendingByRevision[originalRevision] = false
+		}
+		replacements[revision] = event.Revision
+		localByRevision[event.Revision] = event
+		pendingByRevision[event.Revision] = true
+		changed = true
+		return event.Revision, nil
+	}
+
+	for _, event := range pending {
+		originalRevision := event.Revision
+		if event.Parents == nil {
+			event.Parents = []string{}
+			if _, err = m.db.ExecContext(ctx, "UPDATE brain_events SET payload=? WHERE project=? AND brain=? AND revision=?", string(mustJSON(event)), link.Project, link.Brain, originalRevision); err != nil {
+				return false, err
+			}
+			localByRevision[originalRevision] = event
+			changed = true
+		}
+		item := event.Kind + ":" + event.ID
+		parents := append([]string{}, event.Parents...)
+		parentsChanged := false
+		for i, parent := range parents {
+			mapped, mapErr := ensure(parent, item)
+			if mapErr != nil {
+				return false, mapErr
+			}
+			if mapped != parent {
+				parents[i], parentsChanged = mapped, true
+			}
+		}
+		if !parentsChanged {
+			continue
+		}
+		event.Revision = uuid.NewString()
+		event.Origin = link.Replica
+		event.Parents = parents
+		if err = m.append(link.Project, link.Brain, event, true, true); err != nil {
+			return false, err
+		}
+		if _, err = m.db.ExecContext(ctx, "UPDATE brain_events SET pending=0 WHERE project=? AND brain=? AND revision=?", link.Project, link.Brain, originalRevision); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	_, err = m.db.ExecContext(ctx, "UPDATE brain_links SET state='pending' WHERE project=? AND replica=?", link.Project, link.Replica)
+	return true, err
+}
+
 func sleepContext(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()

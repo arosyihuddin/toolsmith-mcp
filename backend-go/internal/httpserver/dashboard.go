@@ -188,13 +188,8 @@ func dashboardSystemTelemetry() map[string]any {
 		usage = float64(used) * 100 / float64(total)
 	}
 	cpu := map[string]any{"logical_cores": runtime.NumCPU(), "model": cpuModelName()}
-	if first, ok := readCPUTicks(); ok {
-		time.Sleep(100 * time.Millisecond)
-		if second, ok := readCPUTicks(); ok && second.total > first.total {
-			busy := (second.total - second.idle) - (first.total - first.idle)
-			totalDelta := second.total - first.total
-			cpu["usage_percent"] = float64(busy) * 100 / float64(totalDelta)
-		}
+	if sample, ok := readCPUTicks(); ok {
+		cpu["usage_percent"] = dashboardCPUSamples.usagePercent(sample)
 	}
 	if load, err := os.ReadFile("/proc/loadavg"); err == nil {
 		f := strings.Fields(string(load))
@@ -454,6 +449,42 @@ func writeDashboardJSON(w http.ResponseWriter, value any) {
 }
 
 type cpuTicks struct{ total, idle uint64 }
+
+type dashboardCPUSampler struct {
+	mu       sync.Mutex
+	previous cpuTicks
+	hasPrev  bool
+}
+
+// usagePercent compares this sample with the previous request's sample.
+// The first sample returns a valid zero rather than delaying the request.
+func (s *dashboardCPUSampler) usagePercent(current cpuTicks) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	previous, hasPrevious := s.previous, s.hasPrev
+	s.previous = current
+	s.hasPrev = true
+	if !hasPrevious || current.total <= previous.total || current.idle < previous.idle {
+		return 0
+	}
+
+	totalDelta := current.total - previous.total
+	idleDelta := current.idle - previous.idle
+	if totalDelta == 0 || idleDelta > totalDelta {
+		return 0
+	}
+	usage := float64(totalDelta-idleDelta) * 100 / float64(totalDelta)
+	if usage < 0 {
+		return 0
+	}
+	if usage > 100 {
+		return 100
+	}
+	return usage
+}
+
+var dashboardCPUSamples dashboardCPUSampler
 
 func readCPUTicks() (cpuTicks, bool) {
 	data, err := os.ReadFile("/proc/stat")

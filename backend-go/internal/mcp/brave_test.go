@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestBraveLaunchArgsValidateURL(t *testing.T) {
@@ -37,8 +38,10 @@ func TestBraveContainerListAndLaunchWithTemporaryProfile(t *testing.T) {
 	}
 	log := filepath.Join(dir, "args.log")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$BRAVE_LOG\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "brave-browser"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"brave-origin", "brave-browser", "brave", "brave-browser-stable"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
@@ -60,5 +63,15 @@ func TestBraveContainerListAndLaunchWithTemporaryProfile(t *testing.T) {
 	}
 	if _, err = braveNewTabTool(context.Background(), map[string]any{"container": "Work", "url": "file:///etc/passwd"}); err == nil {
 		t.Fatal("unsafe URL scheme should fail")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(log); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("brave fake process did not write log")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

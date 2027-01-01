@@ -114,7 +114,7 @@ func sectionFor(risk string) Section {
 	return EditDelete
 }
 
-var defaultAllow = map[string]bool{"todo": true, "wait": true, "context_notes": true, "project_list": true, "project_context": true, "project_memory": true, "project_search": true, "project_summary": true, "project_handoff": true, "project_todo": true, "skill_list": true, "skill_load": true, "brave_container_list": true, "brave_container_new_tab": true, "keyboard_type": true, "keyboard_shortcut": true, "mouse_move": true, "mouse_click": true, "mouse_scroll": true}
+var defaultAllow = map[string]bool{"todo": true, "wait": true, "context_notes": true, "project_list": true, "project_context": true, "project_memory": true, "project_search": true, "project_summary": true, "project_handoff": true, "project_todo": true, "skill_list": true, "skill_load": true, "brave_container_list": true, "brave_container_new_tab": true, "keyboard_type": true, "keyboard_shortcut": true, "mouse_move": true, "mouse_click": true, "mouse_scroll": true, "shortcut": true}
 
 func builtInDefault(name string) (Mode, bool) {
 	if name == "browser_upload_file" {

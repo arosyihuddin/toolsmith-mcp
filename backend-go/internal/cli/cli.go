@@ -197,6 +197,13 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	if len(args) > 0 {
 		command = args[0]
 	}
+	if len(args) == 2 && isHelpArgument(args[1]) {
+		switch command {
+		case "install", "update", "rollback", "start", "stop", "restart", "status", "logs", "token", "uninstall", "version":
+			a.commandHelp(command)
+			return nil
+		}
+	}
 	switch command {
 	case "help", "--help", "-h":
 		a.help()
@@ -255,6 +262,29 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return fmt.Errorf("unknown command %q", command)
 	}
 	return nil
+}
+
+func isHelpArgument(arg string) bool {
+	return arg == "--help" || arg == "-h" || arg == "help"
+}
+
+func (a *App) commandHelp(command string) {
+	usage := map[string]string{
+		"install":   "toolsmith install [VERSION] | toolsmith install --bundle DIRECTORY",
+		"update":    "toolsmith update [--nightly]",
+		"rollback":  "toolsmith rollback",
+		"start":     "toolsmith start",
+		"stop":      "toolsmith stop",
+		"restart":   "toolsmith restart",
+		"status":    "toolsmith status",
+		"logs":      "toolsmith logs",
+		"token":     "toolsmith token [--rotate]",
+		"uninstall": "toolsmith uninstall [--purge]",
+		"version":   "toolsmith version",
+	}
+	if line, ok := usage[command]; ok {
+		fmt.Fprintf(a.opts.Stdout, "Usage: %s\n\nOptions:\n  -h, --help  Show help for %s\n", line, command)
+	}
 }
 
 func (a *App) help() {

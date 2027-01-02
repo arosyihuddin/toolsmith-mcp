@@ -128,6 +128,39 @@ func TestTokenCommandRejectsInvalidArguments(t *testing.T) {
 	}
 }
 
+func TestSubcommandHelpArgumentsSucceedWithoutExecutingCommands(t *testing.T) {
+	commands := []struct {
+		name string
+		want string
+	}{
+		{"install", "toolsmith install"},
+		{"update", "toolsmith update [--nightly]"},
+		{"rollback", "toolsmith rollback"},
+		{"start", "toolsmith start"},
+		{"stop", "toolsmith stop"},
+		{"restart", "toolsmith restart"},
+		{"status", "toolsmith status"},
+		{"logs", "toolsmith logs"},
+		{"token", "toolsmith token [--rotate]"},
+		{"uninstall", "toolsmith uninstall [--purge]"},
+		{"version", "toolsmith version"},
+	}
+	for _, command := range commands {
+		for _, arg := range []string{"--help", "-h", "help"} {
+			t.Run(command.name+"/"+arg, func(t *testing.T) {
+				var stdout bytes.Buffer
+				app := New(Options{Home: t.TempDir(), UserHome: t.TempDir(), GOOS: "darwin", Stdout: &stdout})
+				if err := app.Run(context.Background(), []string{command.name, arg}); err != nil {
+					t.Fatalf("help returned error: %v", err)
+				}
+				if !strings.Contains(stdout.String(), command.want) || !strings.Contains(stdout.String(), "--help") {
+					t.Fatalf("unexpected help output: %q", stdout.String())
+				}
+			})
+		}
+	}
+}
+
 func TestVerifySHA256SUMS(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "asset.tar.gz")

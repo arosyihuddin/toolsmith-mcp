@@ -175,7 +175,7 @@ func TestUpdateVerifiesReleaseAndPreservesConfig(t *testing.T) {
 	payload := releaseArchive(t, "0.13.7", "v0.13.7", "new-binary")
 	app, server, home, root := testReleaseApp(t, payload, false)
 	defer server.Close()
-	if err := app.update(context.Background()); err != nil {
+	if err := app.update(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(app.binaryPath())
@@ -252,7 +252,7 @@ func TestUpdateRejectsChecksumBeforeReplacingBinary(t *testing.T) {
 	payload := releaseArchive(t, "0.13.7", "v0.13.7", "attacker-binary")
 	app, server, _, _ := testReleaseApp(t, payload, true)
 	defer server.Close()
-	if err := app.update(context.Background()); err == nil || !strings.Contains(err.Error(), "mismatch") {
+	if err := app.update(context.Background(), false); err == nil || !strings.Contains(err.Error(), "mismatch") {
 		t.Fatalf("expected checksum failure, got %v", err)
 	}
 	got, err := os.ReadFile(app.binaryPath())
@@ -288,6 +288,84 @@ func TestLoadConfigAndApplyConfig(t *testing.T) {
 		if got := os.Getenv(key); got != want {
 			t.Errorf("%s=%q, want %q", key, got, want)
 		}
+	}
+}
+
+func TestTermuxNameserversReadsResolvConfAndFallsBack(t *testing.T) {
+	prefix := t.TempDir()
+	resolv := filepath.Join(prefix, "etc", "resolv.conf")
+	if err := os.MkdirAll(filepath.Dir(resolv), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resolv, []byte("# generated\nsearch local\nnameserver 9.9.9.9\nnameserver 2001:4860:4860::8888 # ipv6\ninvalid\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(termuxNameservers(resolv), ","); got != "9.9.9.9,2001:4860:4860::8888" {
+		t.Fatalf("nameservers=%s", got)
+	}
+	if got := strings.Join(termuxNameservers(filepath.Join(prefix, "missing")), ","); got != "8.8.8.8,1.1.1.1" {
+		t.Fatalf("fallback=%s", got)
+	}
+	if err := os.WriteFile(resolv, []byte("search empty\n# no nameserver\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(termuxNameservers(resolv), ","); got != "8.8.8.8,1.1.1.1" {
+		t.Fatalf("empty fallback=%s", got)
+	}
+}
+
+func TestNewUsesTermuxResolverFromPrefix(t *testing.T) {
+	prefix := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(prefix, "etc"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prefix, "etc", "resolv.conf"), []byte("nameserver 9.9.9.9\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := New(Options{GOOS: "android", Prefix: prefix})
+	transport, ok := app.opts.HTTPClient.Transport.(*http.Transport)
+	if !ok || transport.DialContext == nil {
+		t.Fatal("Termux HTTP client has no custom DNS dialer")
+	}
+	desktop := New(Options{GOOS: "linux", Prefix: prefix})
+	if desktop.opts.HTTPClient.Transport != nil {
+		t.Fatal("desktop HTTP client unexpectedly overrides the default transport/DNS")
+	}
+}
+
+func TestNewDetectsTermuxPrefixEnvironment(t *testing.T) {
+	prefix := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(prefix, "etc"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prefix, "etc", "resolv.conf"), []byte("nameserver 1.0.0.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PREFIX", prefix)
+	app := New(Options{GOOS: "android"})
+	if !app.isTermux() {
+		t.Fatal("PREFIX environment did not enable Termux detection")
+	}
+	transport, ok := app.opts.HTTPClient.Transport.(*http.Transport)
+	if !ok || transport.DialContext == nil {
+		t.Fatal("PREFIX environment did not configure the Termux DNS resolver")
+	}
+}
+
+func TestSelectNightlyTagSkipsInvalidDraftAndStable(t *testing.T) {
+	releases := []release{{TagName: "v9.0.0-nightly.99", Draft: true, Prerelease: true}, {TagName: "main", Prerelease: true}, {TagName: "v9.0.0"}, {TagName: "v0.13.8-nightly.17", Prerelease: true}, {TagName: "v0.13.8-nightly.16", Prerelease: true}}
+	got, err := selectNightlyTag(releases)
+	if err != nil || got != "v0.13.8-nightly.17" {
+		t.Fatalf("selected=%q err=%v", got, err)
+	}
+	if _, err := selectNightlyTag([]release{{TagName: "v1.0.0"}, {TagName: "bad", Prerelease: true}}); err == nil {
+		t.Fatal("expected missing nightly error")
+	}
+}
+
+func TestUpdateRejectsUnknownFlags(t *testing.T) {
+	if err := New(Options{}).Run(context.Background(), []string{"update", "--fast"}); err == nil || !strings.Contains(err.Error(), "unknown flags") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

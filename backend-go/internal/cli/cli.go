@@ -81,9 +81,6 @@ func New(opts Options) *App {
 			opts.APIURL = "https://api.github.com/repos/" + opts.Repository + "/releases/latest"
 		}
 	}
-	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: 2 * time.Minute}
-	}
 	if opts.GOOS == "" {
 		opts.GOOS = runtime.GOOS
 	}
@@ -101,6 +98,9 @@ func New(opts Options) *App {
 	}
 	if opts.Prefix == "" {
 		opts.Prefix = os.Getenv("PREFIX")
+	}
+	if opts.HTTPClient == nil {
+		opts.HTTPClient = NewHTTPClient(2*time.Minute, opts.GOOS, opts.Prefix)
 	}
 	return &App{opts: opts}
 }
@@ -129,7 +129,52 @@ func (a *App) installedBinaryName() string {
 }
 func (a *App) binaryPath() string { return filepath.Join(a.binDir(), a.installedBinaryName()) }
 func (a *App) unitPath() string   { return filepath.Join(a.unitDir(), serviceName) }
-func (a *App) isTermux() bool     { return a.opts.GOOS == "android" && a.opts.Prefix != "" }
+func NewHTTPClient(timeout time.Duration, goos, prefix string) *http.Client {
+	if goos != "android" || strings.TrimSpace(prefix) == "" {
+		return &http.Client{Timeout: timeout}
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if goos == "android" && strings.TrimSpace(prefix) != "" {
+		nameservers := termuxNameservers(filepath.Join(prefix, "etc", "resolv.conf"))
+		resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			d := net.Dialer{Timeout: 5 * time.Second}
+			var lastErr error
+			for _, server := range nameservers {
+				conn, err := d.DialContext(ctx, network, net.JoinHostPort(server, "53"))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		}}
+		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Resolver: resolver}
+		transport.DialContext = dialer.DialContext
+	}
+	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
+func termuxNameservers(path string) []string {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		var servers []string
+		for _, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(strings.SplitN(line, "#", 2)[0])
+			if len(fields) >= 2 && fields[0] == "nameserver" {
+				ip := net.ParseIP(fields[1])
+				if ip != nil {
+					servers = append(servers, ip.String())
+				}
+			}
+		}
+		if len(servers) > 0 {
+			return servers
+		}
+	}
+	return []string{"8.8.8.8", "1.1.1.1"}
+}
+
+func (a *App) isTermux() bool { return a.opts.GOOS == "android" && a.opts.Prefix != "" }
 func (a *App) termuxServiceDir() string {
 	return filepath.Join(a.opts.Prefix, "var", "service", "toolsmith")
 }
@@ -181,7 +226,13 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		}
 		return a.install(ctx)
 	case "update":
-		return a.update(ctx)
+		if len(args) == 1 {
+			return a.update(ctx, false)
+		}
+		if len(args) == 2 && args[1] == "--nightly" {
+			return a.update(ctx, true)
+		}
+		return errors.New("usage: toolsmith update [--nightly] (unknown flags are not supported)")
 	case "rollback":
 		return a.rollback()
 	case "start":
@@ -207,7 +258,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 }
 
 func (a *App) help() {
-	fmt.Fprintln(a.opts.Stdout, "Toolsmith Go CLI\n\nUsage:\n  toolsmith install [VERSION]\n  toolsmith install --bundle DIRECTORY\n  toolsmith update\n  toolsmith rollback\n  toolsmith start | stop | restart | status | logs\n  toolsmith token [--rotate]\n  toolsmith uninstall [--purge]\n  toolsmith version\n\n`toolsmith token` shows the current API/setup token; --rotate replaces it and restarts a running service. Existing connectors must be set up again after rotation.\nInstall/update verify release assets against SHA256SUMS before replacing files. User data and config are preserved by default.")
+	fmt.Fprintln(a.opts.Stdout, "Toolsmith Go CLI\n\nUsage:\n  toolsmith install [VERSION]\n  toolsmith install --bundle DIRECTORY\n  toolsmith update [--nightly]\n  toolsmith rollback\n  toolsmith start | stop | restart | status | logs\n  toolsmith token [--rotate]\n  toolsmith uninstall [--purge]\n  toolsmith version\n\n`toolsmith token` shows the current API/setup token; --rotate replaces it and restarts a running service. Existing connectors must be set up again after rotation.\nInstall/update verify release assets against SHA256SUMS before replacing files. User data and config are preserved by default.")
 }
 
 func (a *App) printInitialSetup() {
@@ -471,11 +522,61 @@ func (a *App) installBundle(directory string) error {
 	return nil
 }
 
-func (a *App) update(ctx context.Context) error {
+func (a *App) update(ctx context.Context, nightly bool) error {
 	if _, err := os.Stat(a.binaryPath()); err != nil {
 		return errors.New("Toolsmith is not installed; run: toolsmith install")
 	}
-	return a.installRelease(ctx, "", true)
+	if !nightly {
+		return a.installRelease(ctx, "", true)
+	}
+	tag, err := a.latestNightlyTag(ctx)
+	if err != nil {
+		return err
+	}
+	return a.installRelease(ctx, tag, true)
+}
+
+func selectNightlyTag(releases []release) (string, error) {
+	for _, rel := range releases {
+		if !rel.Draft && rel.Prerelease && validTag(rel.TagName) {
+			return rel.TagName, nil
+		}
+	}
+	return "", errors.New("no valid nightly/prerelease release found on GitHub")
+}
+
+func (a *App) latestNightlyTag(ctx context.Context) (string, error) {
+	apiURL := a.opts.APIURL
+	if strings.HasSuffix(apiURL, "/latest") {
+		apiURL = strings.TrimSuffix(apiURL, "/latest")
+	}
+	apiURL = strings.TrimRight(apiURL, "/")
+	if !strings.HasSuffix(apiURL, "/releases") {
+		apiURL += "/releases"
+	}
+	if strings.Contains(apiURL, "?") {
+		apiURL += "&per_page=100"
+	} else {
+		apiURL += "?per_page=100"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := a.opts.HTTPClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("fetch nightly releases: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("fetch nightly releases: HTTP %d", resp.StatusCode)
+	}
+	var releases []release
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&releases); err != nil {
+		return "", fmt.Errorf("decode nightly releases: %w", err)
+	}
+	return selectNightlyTag(releases)
 }
 
 func (a *App) restartAfterRelease(info releaseInfo, verb string) error {

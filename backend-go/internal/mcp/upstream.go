@@ -18,9 +18,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/cli"
 )
 
 type upstreamConfig struct {
@@ -662,7 +665,7 @@ func newHTTPUpstream(c upstreamConfig, secret string, timeout time.Duration) (*h
 			headers.Set("x-api-key", secret)
 		}
 	}
-	return &httpUpstream{url: c.URL, headers: headers, client: &http.Client{Timeout: timeout}, timeout: timeout}, nil
+	return &httpUpstream{url: c.URL, headers: headers, client: cli.NewHTTPClient(timeout, runtime.GOOS, os.Getenv("PREFIX")), timeout: timeout}, nil
 }
 func (h *httpUpstream) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	h.mu.Lock()

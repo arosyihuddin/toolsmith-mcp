@@ -161,7 +161,7 @@ toolsmith install 0.13.7  # install an exact release (v prefix is optional)
 toolsmith install v0.13.8-nightly.9  # install an exact nightly/prerelease
 # On an existing install, the versioned install command upgrades or downgrades.
 toolsmith update          # install the latest stable release
-toolsmith update --nightly  # install the latest code from main (may be unfinished)
+toolsmith update --nightly  # install the latest valid GitHub prerelease/nightly
 toolsmith version
 toolsmith token            # show the current API/setup token
 toolsmith token --rotate  # replace token; existing connectors must be set up again
@@ -226,7 +226,7 @@ From a clone of this repository you can also install with:
 
 Initial Setup can be opened through localhost, a LAN address or a public HTTPS domain or reverse proxy. For direct LAN access configure `server.host: 0.0.0.0` and restrict the port with your firewall. Keep the setup token private and use HTTPS when setting up over an untrusted network.
 
-`toolsmith install VERSION` installs an exact GitHub Release tag (for example `0.13.7` or `v0.13.8-nightly.9`); the `v` prefix is optional. When Toolsmith is already installed, this command upgrades or downgrades it to that version. Exact prerelease/nightly tags are supported. `toolsmith install` without a version still installs the latest stable release, and `toolsmith update` keeps its latest-stable behavior. All downloaded archives are verified against `SHA256SUMS` before any installed files are replaced; config and user data are preserved. `toolsmith rollback` restores the previous installed release. `toolsmith version` and `toolsmith status` show the installed version, channel and source commit.
+`toolsmith install VERSION` installs an exact GitHub Release tag (for example `0.13.7` or `v0.13.8-nightly.9`); the `v` prefix is optional. When Toolsmith is already installed, this command upgrades or downgrades it to that version. Exact prerelease/nightly tags are supported. `toolsmith install` without a version still installs the latest stable release, and `toolsmith update` installs the latest stable release; `toolsmith update --nightly` selects the newest valid GitHub prerelease/nightly release (not the moving `main` branch). Unknown update flags are rejected. All downloaded archives are verified against `SHA256SUMS` before any installed files are replaced; config and user data are preserved. `toolsmith rollback` restores the previous installed release. `toolsmith version` and `toolsmith status` show the installed version, channel and source commit.
 
 ### MCP connection
 

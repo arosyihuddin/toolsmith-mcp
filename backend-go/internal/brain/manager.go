@@ -404,6 +404,135 @@ func (m *Manager) readProject(w http.ResponseWriter, r *http.Request, project, a
 func (m *Manager) writeProject(w http.ResponseWriter, r *http.Request, project, action string, b map[string]json.RawMessage) {
 	l, linkErr := m.link(project)
 	switch action {
+	case "memory":
+		kind := rawString(b, "kind")
+		id := rawString(b, "id")
+		revision := rawString(b, "revision")
+		title := strings.TrimSpace(rawString(b, "title"))
+		status := rawString(b, "status")
+		if kind != "decision" && kind != "knowledge" {
+			fail(w, 400, "kind must be decision or knowledge")
+			return
+		}
+		if (id != "" && !validUUID(id)) || (revision != "" && !validUUID(revision)) || (revision != "" && id == "") {
+			fail(w, 400, "ID atau revisi memory tidak valid")
+			return
+		}
+		if linkErr != nil && !errors.Is(linkErr, sql.ErrNoRows) {
+			fail(w, http.StatusInternalServerError, "Memory Brain tidak tersedia")
+			return
+		}
+		var existingTitle, existingStatus string
+		if id != "" && revision != "" {
+			var existingKind string
+			if err := m.db.QueryRowContext(r.Context(), "SELECT kind,title,status FROM brain_memory WHERE project=? AND id=?", project, id).Scan(&existingKind, &existingTitle, &existingStatus); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					fail(w, http.StatusNotFound, "memory entry not found")
+				} else {
+					fail(w, http.StatusInternalServerError, "Memory Brain tidak tersedia")
+				}
+				return
+			}
+			if existingKind != kind {
+				fail(w, http.StatusConflict, "memory kind does not match")
+				return
+			}
+		}
+		textRaw, hasText := b["text"]
+		if !hasText {
+			fail(w, 400, "text is required")
+			return
+		}
+		var content *string
+		if string(textRaw) != "null" {
+			var value string
+			if json.Unmarshal(textRaw, &value) != nil || (id == "" && strings.TrimSpace(value) == "") || len(value) > 7600 {
+				fail(w, 400, "text is required and must not exceed 7600 characters")
+				return
+			}
+			if strings.HasPrefix(strings.TrimSpace(value), "# ") {
+				lines := strings.Split(strings.ReplaceAll(value, "\r\n", "\n"), "\n")
+				if title == "" {
+					title = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[0]), "# "))
+				}
+				value = strings.TrimSpace(strings.Join(lines[1:], "\n"))
+			}
+			if title == "" {
+				title = existingTitle
+			}
+			if title == "" {
+				firstLine := strings.SplitN(strings.TrimSpace(value), "\n", 2)[0]
+				title = strings.TrimSpace(strings.TrimLeft(firstLine, "#>*- `"))
+				if title == "" {
+					title = "Tanpa judul"
+				}
+				if len(title) > 100 {
+					title = title[:100]
+				}
+			}
+			if len(title) > 200 || strings.ContainsAny(title, "\r\n") {
+				fail(w, 400, "title must be one line and at most 200 characters")
+				return
+			}
+			if status == "" {
+				status = existingStatus
+			}
+			if status == "" {
+				status = "active"
+			}
+			if status != "active" && status != "stale" && status != "superseded" {
+				fail(w, 400, "invalid status")
+				return
+			}
+			formatted := "# " + title + "\n"
+			if status != "active" {
+				formatted += "Status: " + status + "\n"
+			}
+			formatted += "\n" + strings.TrimSpace(value)
+			content = &formatted
+		} else if id == "" || revision == "" {
+			fail(w, 400, "id and revision are required to delete memory")
+			return
+		}
+		if id == "" {
+			id = uuid.NewString()
+		} else if revision == "" {
+			brainID := "local"
+			if linkErr == nil && l.State != "disconnecting" && allowed(l, kind) {
+				brainID = l.Brain
+			}
+			tips, _, err := m.tips(project, brainID, kind+":"+id)
+			if err != nil {
+				fail(w, http.StatusInternalServerError, "Memory Brain tidak tersedia")
+				return
+			}
+			if len(tips) > 0 {
+				fail(w, http.StatusConflict, "memory entry already exists")
+				return
+			}
+		}
+		var expected []string
+		if revision != "" {
+			expected = []string{revision}
+		}
+		value := json.RawMessage("null")
+		if content != nil {
+			value = mustJSON(map[string]any{"kind": kind, "text": *content})
+		}
+		newRevision, err := m.commit(r.Context(), project, l, kind, id, value, "Console", expected, false)
+		if err != nil {
+			statusCode := http.StatusConflict
+			if strings.Contains(err.Error(), "Input Brain") {
+				statusCode = http.StatusBadRequest
+			}
+			fail(w, statusCode, err.Error())
+			return
+		}
+		m.audit(project, "brain_memory", kind+":"+id)
+		if linkErr == nil && l.State != "disconnecting" && allowed(l, kind) {
+			m.publish(project, l.Brain, l.Replica, "local")
+		}
+		jsonResponse(w, http.StatusOK, map[string]string{"id": id, "revision": newRevision})
 	case "preview":
 		kinds, e := normalizeKinds(rawStrings(b, "categories"))
 		if e != nil {

@@ -518,6 +518,122 @@ func TestBrainHubCreationSeedsSelectedProjectSnapshot(t *testing.T) {
 	}
 }
 
+func TestBrainMemoryPostCreateUpdateDelete(t *testing.T) {
+	m, store, project := brainTestManager(t)
+	created := brainCall(m, http.MethodPost, "/api/projects/"+project+"/brain/memory", `{"kind":"knowledge","text":"Initial body"}`, "")
+	if created.Code != http.StatusOK {
+		t.Fatalf("create status=%d body=%s", created.Code, created.Body.String())
+	}
+	createdBody := decodeMap(t, created)
+	id, _ := createdBody["id"].(string)
+	revision, _ := createdBody["revision"].(string)
+	if !validUUID(id) || !validUUID(revision) {
+		t.Fatalf("create response missing id/revision: %#v", createdBody)
+	}
+	var title, content, author string
+	if err := store.DB().QueryRow("SELECT title,content,author FROM brain_memory WHERE project=? AND id=?", project, id).Scan(&title, &content, &author); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Initial body" || !strings.Contains(content, "Initial body") || author != "Console" {
+		t.Fatalf("created memory title=%q content=%q author=%q", title, content, author)
+	}
+
+	updated := brainCall(m, http.MethodPost, "/api/projects/"+project+"/brain/memory", `{"id":"`+id+`","revision":"`+revision+`","kind":"knowledge","title":"Updated title","status":"stale","text":"Updated body"}`, "")
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update status=%d body=%s", updated.Code, updated.Body.String())
+	}
+	updatedBody := decodeMap(t, updated)
+	updatedRevision, _ := updatedBody["revision"].(string)
+	if updatedBody["id"] != id || !validUUID(updatedRevision) || updatedRevision == revision {
+		t.Fatalf("unexpected update response: %#v", updatedBody)
+	}
+	var status string
+	if err := store.DB().QueryRow("SELECT title,content,status FROM brain_memory WHERE project=? AND id=?", project, id).Scan(&title, &content, &status); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Updated title" || !strings.Contains(content, "Updated body") || status != "stale" {
+		t.Fatalf("updated memory title=%q content=%q status=%q", title, content, status)
+	}
+	staleUpdate := brainCall(m, http.MethodPost, "/api/projects/"+project+"/brain/memory", `{"id":"`+id+`","revision":"`+revision+`","kind":"knowledge","title":"Stale overwrite","text":"Must be rejected"}`, "")
+	if staleUpdate.Code != http.StatusConflict {
+		t.Fatalf("stale revision status=%d body=%s", staleUpdate.Code, staleUpdate.Body.String())
+	}
+	retained := brainCall(m, http.MethodPost, "/api/projects/"+project+"/brain/memory", `{"id":"`+id+`","revision":"`+updatedRevision+`","kind":"knowledge","text":"Body only update"}`, "")
+	if retained.Code != http.StatusOK {
+		t.Fatalf("partial update status=%d body=%s", retained.Code, retained.Body.String())
+	}
+	retainedRevision := decodeMap(t, retained)["revision"].(string)
+	if err := store.DB().QueryRow("SELECT title,status FROM brain_memory WHERE project=? AND id=?", project, id).Scan(&title, &status); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Updated title" || status != "stale" {
+		t.Fatalf("partial update did not retain title/status: title=%q status=%q", title, status)
+	}
+
+	deleted := brainCall(m, http.MethodPost, "/api/projects/"+project+"/brain/memory", `{"id":"`+id+`","revision":"`+retainedRevision+`","kind":"knowledge","text":null}`, "")
+	if deleted.Code != http.StatusOK {
+		t.Fatalf("delete status=%d body=%s", deleted.Code, deleted.Body.String())
+	}
+	deletedBody := decodeMap(t, deleted)
+	if deletedBody["id"] != id || !validUUID(deletedBody["revision"].(string)) {
+		t.Fatalf("unexpected delete response: %#v", deletedBody)
+	}
+	var count int
+	if err := store.DB().QueryRow("SELECT count(*) FROM brain_memory WHERE project=? AND id=?", project, id).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("deleted memory count=%d err=%v", count, err)
+	}
+	if err := store.DB().QueryRow("SELECT count(*) FROM brain_events WHERE project=? AND item=?", project, "knowledge:"+id).Scan(&count); err != nil || count != 4 {
+		t.Fatalf("memory journal event count=%d err=%v", count, err)
+	}
+}
+
+func TestBrainMemoryPostPublishesAndJournalsForLinkedProject(t *testing.T) {
+	m, store, project := brainTestManager(t)
+	linked := brainCall(m, http.MethodPost, "/api/projects/"+project+"/brain/hub", `{"confirm":true,"categories":["knowledge"]}`, "")
+	if linked.Code != http.StatusOK {
+		t.Fatalf("hub create status=%d body=%s", linked.Code, linked.Body.String())
+	}
+	link := decodeMap(t, linked)
+	brainID := link["brain"].(string)
+	changes, unsubscribe := m.bus.SubscribeBrain()
+	defer unsubscribe()
+
+	created := brainCall(m, http.MethodPost, "/api/projects/"+project+"/brain/memory", `{"kind":"knowledge","title":"Linked memory","text":"Shared through Brain"}`, "")
+	if created.Code != http.StatusOK {
+		t.Fatalf("create status=%d body=%s", created.Code, created.Body.String())
+	}
+	response := decodeMap(t, created)
+	id := response["id"].(string)
+	revision := response["revision"].(string)
+	var count int
+	if err := store.DB().QueryRow("SELECT count(*) FROM brain_events WHERE project=? AND brain=? AND item=? AND revision=? AND pending=0", project, brainID, "knowledge:"+id, revision).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("linked journal count=%d err=%v", count, err)
+	}
+	select {
+	case change := <-changes:
+		if change.Project != project || change.Brain != brainID || change.Source != "local" {
+			t.Fatalf("unexpected Brain event: %#v", change)
+		}
+	default:
+		t.Fatal("linked memory write did not publish a Brain change")
+	}
+	if err := store.DB().QueryRow("SELECT count(*) FROM project_activity WHERE project_id=? AND action='brain_memory' AND detail=?", project, "knowledge:"+id).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("memory audit count=%d err=%v", count, err)
+	}
+}
+
+func TestBrainMemoryPostRejectsInvalidKind(t *testing.T) {
+	m, store, project := brainTestManager(t)
+	response := brainCall(m, http.MethodPost, "/api/projects/"+project+"/brain/memory", `{"kind":"summary","title":"Invalid","text":"Body"}`, "")
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid kind status=%d body=%s", response.Code, response.Body.String())
+	}
+	var count int
+	if err := store.DB().QueryRow("SELECT count(*) FROM brain_memory WHERE project=?", project).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("invalid kind wrote memory count=%d err=%v", count, err)
+	}
+}
+
 func TestBrainMemorySearchUsesProjectFTSRanking(t *testing.T) {
 	m, store, project := brainTestManager(t)
 	now := time.Now().UTC().Format(time.RFC3339Nano)

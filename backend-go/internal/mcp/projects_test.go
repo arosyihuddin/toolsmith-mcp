@@ -55,6 +55,58 @@ func TestProjectToolsCRUDAndSearchOnTemporaryDatabase(t *testing.T) {
 	}
 }
 
+func TestProjectDisplayAgentDoesNotChangePersistedBrainIdentity(t *testing.T) {
+	ctx := context.Background()
+	workspace := t.TempDir()
+	store, err := database.OpenPath(ctx, filepath.Join(t.TempDir(), "project.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	registry, err := RegisterCoreTools(ToolConfig{Workspace: workspace, DB: store.DB()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := registry.Call(ctx, "project_summary", map[string]any{"text": "Identity boundary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := summary.(map[string]any)["updatedBy"]; got != "toolsmith" {
+		t.Fatalf("summary updatedBy=%v", got)
+	}
+	todo, err := registry.Call(ctx, "project_todo", map[string]any{"action": "add", "title": "Identity test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := todo.(map[string]any)["items"].([]map[string]string)
+	if len(items) != 1 || items[0]["updatedBy"] != "toolsmith" {
+		t.Fatalf("todo presentation=%v", items)
+	}
+	contextValue, err := registry.Call(ctx, "project_context", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := contextValue.(map[string]any)["project"].(map[string]string)
+	if project["lastAgent"] != "toolsmith" {
+		t.Fatalf("project lastAgent presentation=%v", project)
+	}
+	var lastAgent, summaryAuthor, todoAuthor, activityAgent string
+	if err := store.DB().QueryRow("SELECT last_agent,summary_updated_by FROM projects").Scan(&lastAgent, &summaryAuthor); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DB().QueryRow("SELECT updated_by FROM project_todos").Scan(&todoAuthor); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DB().QueryRow("SELECT agent FROM project_activity ORDER BY created_at DESC LIMIT 1").Scan(&activityAgent); err != nil {
+		t.Fatal(err)
+	}
+	for field, got := range map[string]string{"last_agent": lastAgent, "summary_updated_by": summaryAuthor, "todo.updated_by": todoAuthor, "activity.agent": activityAgent} {
+		if got != internalAgentID {
+			t.Errorf("%s persisted identity=%q, want %q", field, got, internalAgentID)
+		}
+	}
+}
+
 func TestProjectTodoRejectsInvalidAction(t *testing.T) {
 	store, err := database.OpenPath(context.Background(), filepath.Join(t.TempDir(), "project.db"))
 	if err != nil {

@@ -267,7 +267,7 @@ func serveProjectDetail(w http.ResponseWriter, r *http.Request, db *sql.DB, proj
 		writeDashboardError(w, http.StatusServiceUnavailable, "project detail unavailable")
 		return
 	}
-	project := map[string]any{"id": id, "name": name, "root": root, "summary": summary, "summaryUpdatedBy": nullableString(summaryBy), "summaryUpdatedAt": nullableString(summaryAt), "lastAgent": nullableString(lastAgent), "lastActiveAt": nullableString(lastActive), "createdAt": created, "updatedAt": updated, "openTodos": openTodos, "notes": noteCount}
+	project := map[string]any{"id": id, "name": name, "root": root, "summary": summary, "summaryUpdatedBy": displayNullableProjectAgent(summaryBy), "summaryUpdatedAt": nullableString(summaryAt), "lastAgent": displayNullableProjectAgent(lastAgent), "lastActiveAt": nullableString(lastActive), "createdAt": created, "updatedAt": updated, "openTodos": openTodos, "notes": noteCount}
 	notes := []map[string]any{}
 	rows, err := db.QueryContext(r.Context(), `SELECT id,kind,agent,summary,done,next,files,pinned,created_at,updated_at FROM project_notes WHERE project_id=? ORDER BY pinned DESC,created_at DESC LIMIT 100`, id)
 	if err != nil {
@@ -285,7 +285,7 @@ func serveProjectDetail(w http.ResponseWriter, r *http.Request, db *sql.DB, proj
 		if kind != "auto" {
 			kind = "handoff"
 		}
-		notes = append(notes, map[string]any{"id": nid, "kind": kind, "agent": agent, "summary": summary, "done": parseProjectList(done), "next": parseProjectList(next), "files": parseProjectList(files), "pinned": pinned != 0, "createdAt": createdAt, "updatedAt": updatedAt})
+		notes = append(notes, map[string]any{"id": nid, "kind": kind, "agent": displayProjectAgent(agent), "summary": summary, "done": parseProjectList(done), "next": parseProjectList(next), "files": parseProjectList(files), "pinned": pinned != 0, "createdAt": createdAt, "updatedAt": updatedAt})
 	}
 	if err = rows.Err(); err != nil {
 		rows.Close()
@@ -308,7 +308,7 @@ func serveProjectDetail(w http.ResponseWriter, r *http.Request, db *sql.DB, proj
 			writeDashboardError(w, http.StatusServiceUnavailable, "project todos unavailable")
 			return
 		}
-		todos = append(todos, map[string]any{"id": tid, "projectId": pid, "title": title, "status": status, "position": position, "updatedBy": nullableString(updatedBy), "createdAt": createdAt, "updatedAt": updatedAt})
+		todos = append(todos, map[string]any{"id": tid, "projectId": pid, "title": title, "status": status, "position": position, "updatedBy": displayNullableProjectAgent(updatedBy), "createdAt": createdAt, "updatedAt": updatedAt})
 	}
 	if err = rows.Err(); err != nil {
 		rows.Close()
@@ -330,7 +330,7 @@ func serveProjectDetail(w http.ResponseWriter, r *http.Request, db *sql.DB, proj
 			writeDashboardError(w, http.StatusServiceUnavailable, "project activity unavailable")
 			return
 		}
-		activity = append(activity, map[string]any{"id": aid, "projectId": pid, "sessionId": nullableString(sessionID), "agent": agent, "action": action, "detail": detail, "path": nullableString(path), "createdAt": createdAt})
+		activity = append(activity, map[string]any{"id": aid, "projectId": pid, "sessionId": nullableString(sessionID), "agent": displayProjectAgent(agent), "action": action, "detail": detail, "path": nullableString(path), "createdAt": createdAt})
 	}
 	if err = rows.Err(); err != nil {
 		rows.Close()
@@ -372,7 +372,7 @@ func (h *dashboardEndpoint) projects(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"projects unavailable"}`, http.StatusServiceUnavailable)
 			return
 		}
-		projects = append(projects, map[string]any{"id": id, "name": name, "root": root, "summary": summary, "summaryUpdatedBy": summaryBy, "summaryUpdatedAt": summaryAt, "lastAgent": lastAgent, "lastActiveAt": lastActive, "createdAt": created, "updatedAt": updated, "openTodos": todos, "notes": notes})
+		projects = append(projects, map[string]any{"id": id, "name": name, "root": root, "summary": summary, "summaryUpdatedBy": displayProjectAgentPointer(summaryBy), "summaryUpdatedAt": summaryAt, "lastAgent": displayProjectAgentPointer(lastAgent), "lastActiveAt": lastActive, "createdAt": created, "updatedAt": updated, "openTodos": todos, "notes": notes})
 	}
 	if err := rows.Err(); err != nil {
 		http.Error(w, `{"error":"projects unavailable"}`, http.StatusServiceUnavailable)

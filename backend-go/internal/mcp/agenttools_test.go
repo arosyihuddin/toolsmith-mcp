@@ -64,6 +64,17 @@ func TestAgentToolsSessionGlobAndProjectMemory(t *testing.T) {
 	if memory.(map[string]any)["id"] == nil {
 		t.Fatalf("unexpected memory: %#v", memory)
 	}
+	memoryMap := memory.(map[string]any)
+	if memoryMap["author"] != "toolsmith" {
+		t.Fatalf("memory display author=%v", memoryMap["author"])
+	}
+	var persistedAuthor string
+	if err := store.DB().QueryRow("SELECT author FROM brain_memory WHERE id=?", memoryMap["id"]).Scan(&persistedAuthor); err != nil {
+		t.Fatal(err)
+	}
+	if persistedAuthor != internalAgentID {
+		t.Fatalf("Brain journal author=%q, want internal identity %q", persistedAuthor, internalAgentID)
+	}
 	search, err := registry.Call(context.Background(), "project_memory", map[string]any{"query": "Upstream"})
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +82,6 @@ func TestAgentToolsSessionGlobAndProjectMemory(t *testing.T) {
 	if len(search.(map[string]any)["items"].([]map[string]any)) != 1 {
 		t.Fatalf("memory search=%#v", search)
 	}
-	memoryMap := memory.(map[string]any)
 	updated, err := registry.Call(context.Background(), "project_memory", map[string]any{"kind": "knowledge", "id": memoryMap["id"], "revision": memoryMap["revision"], "status": "stale"})
 	if err != nil {
 		t.Fatal(err)

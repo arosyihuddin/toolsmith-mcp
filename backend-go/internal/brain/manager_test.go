@@ -526,7 +526,12 @@ func TestBrainMemorySearchUsesProjectFTSRanking(t *testing.T) {
 		{"Unrelated terminal notes", "PTY resize and process cleanup"},
 	}
 	for _, row := range rows {
-		_, err := store.DB().Exec(`INSERT INTO brain_memory(project,id,kind,content,revision,author,updated,title,status) VALUES(?,?,?,?,?,?,?,?,?)`, project, uuid.NewString(), "knowledge", row.title+"\n\n"+row.body, uuid.NewString(), "test", now, row.title, "active")
+		_, err := store.DB().Exec(`INSERT INTO brain_memory(project,id,kind,content,revision,author,updated,title,status) VALUES(?,?,?,?,?,?,?,?,?)`, project, uuid.NewString(), "knowledge", row.title+"\n\n"+row.body, uuid.NewString(), func() string {
+			if row.title == "TailRemote pairing architecture" {
+				return "toolsmith-go"
+			}
+			return "test"
+		}(), now, row.title, "active")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -545,6 +550,16 @@ func TestBrainMemorySearchUsesProjectFTSRanking(t *testing.T) {
 	item, _ := items[0].(map[string]any)
 	if item["title"] != "TailRemote pairing architecture" || item["snippet"] == nil || item["score"] == nil {
 		t.Fatalf("FTS result=%#v", item)
+	}
+	if item["author"] != "toolsmith" {
+		t.Fatalf("display author=%v", item["author"])
+	}
+	var persistedAuthor string
+	if err := store.DB().QueryRow("SELECT author FROM brain_memory WHERE project=? AND title=?", project, "TailRemote pairing architecture").Scan(&persistedAuthor); err != nil {
+		t.Fatal(err)
+	}
+	if persistedAuthor != "toolsmith-go" {
+		t.Fatalf("persisted Brain author=%q", persistedAuthor)
 	}
 }
 

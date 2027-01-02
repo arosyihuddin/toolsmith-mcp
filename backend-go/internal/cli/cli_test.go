@@ -492,6 +492,135 @@ func TestInstallRejectsInvalidVersionBeforeNetworkOrMutation(t *testing.T) {
 	}
 }
 
+func TestLegacyInstallUpdateMigratesBinaryAndRollbackLayout(t *testing.T) {
+	payload := releaseArchive(t, "0.13.9", "v0.13.9", "new-binary")
+	app, server, _, _ := testReleaseApp(t, payload, false)
+	defer server.Close()
+
+	// Recreate the exact legacy 0.13.8 layout: only toolsmith-go exists and
+	// its .previous file contains the version preceding 0.13.8.
+	if err := os.Remove(app.binaryPath()); err != nil {
+		t.Fatal(err)
+	}
+	legacy := app.legacyBinaryPath()
+	if err := os.WriteFile(legacy, []byte("legacy-0.13.8"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy+".previous", []byte("legacy-0.13.7"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.unitPath(), []byte("[Service]\nExecStart="+legacy+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.Run(context.Background(), []string{"update"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(app.binaryPath())
+	if err != nil || string(got) != "new-binary" {
+		t.Fatalf("canonical binary=%q err=%v", got, err)
+	}
+	previous, err := os.ReadFile(app.binaryPath() + ".previous")
+	if err != nil || string(previous) != "legacy-0.13.8" {
+		t.Fatalf("migrated rollback binary=%q err=%v", previous, err)
+	}
+	for _, path := range []string{legacy, legacy + ".previous"} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("legacy path %s remains: %v", path, err)
+		}
+	}
+	unit, err := os.ReadFile(app.unitPath())
+	if err != nil || !strings.Contains(string(unit), "ExecStart="+app.binaryPath()) || strings.Contains(string(unit), "toolsmith-go") {
+		t.Fatalf("service unit was not migrated: %s err=%v", unit, err)
+	}
+	if err := app.rollback(); err != nil {
+		t.Fatal(err)
+	}
+	rolledBack, err := os.ReadFile(app.binaryPath())
+	if err != nil || string(rolledBack) != "legacy-0.13.8" {
+		t.Fatalf("rollback binary=%q err=%v", rolledBack, err)
+	}
+	if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rollback recreated legacy executable: %v", err)
+	}
+}
+
+func TestRollbackFromUnmigratedLegacyLayout(t *testing.T) {
+	home := t.TempDir()
+	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "linux", GOARCH: "amd64", SystemdRoot: filepath.Join(home, "systemd-running"), Systemctl: filepath.Join(home, "systemctl")})
+	if err := os.MkdirAll(app.binDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(app.appDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		app.legacyBinaryPath():               "legacy-current",
+		app.legacyBinaryPath() + ".previous": "legacy-previous",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(app.unitDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.unitPath(), []byte("ExecStart="+app.legacyBinaryPath()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(app.opts.SystemdRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.opts.Systemctl, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.rollback(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(app.binaryPath())
+	if err != nil || string(got) != "legacy-previous" {
+		t.Fatalf("rollback binary=%q err=%v", got, err)
+	}
+	unit, err := os.ReadFile(app.unitPath())
+	if err != nil || !strings.Contains(string(unit), "ExecStart="+app.binaryPath()) || strings.Contains(string(unit), "toolsmith-go") {
+		t.Fatalf("rollback did not migrate service unit: %s err=%v", unit, err)
+	}
+	if _, err := os.Stat(app.legacyBinaryPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy binary remains after rollback: %v", err)
+	}
+}
+
+func TestUninstallRemovesBothLegacyAndCanonicalBinaryNames(t *testing.T) {
+	home := t.TempDir()
+	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "darwin", GOARCH: "arm64"})
+	if err := os.MkdirAll(app.binDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{app.binaryPath(), app.binaryPath() + ".previous", app.legacyBinaryPath(), app.legacyBinaryPath() + ".previous"} {
+		if err := os.WriteFile(path, []byte("binary"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := app.uninstall(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(app.binDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("binary directory remains: %v", err)
+	}
+}
+
+func TestCanonicalInstalledBinaryNames(t *testing.T) {
+	for _, tc := range []struct{ goos, want string }{
+		{"linux", "toolsmith"}, {"android", "toolsmith"}, {"darwin", "toolsmith"}, {"windows", "toolsmith.exe"},
+	} {
+		app := New(Options{GOOS: tc.goos, UserHome: t.TempDir()})
+		if got := app.installedBinaryName(); got != tc.want {
+			t.Errorf("%s installed binary = %q, want %q", tc.goos, got, tc.want)
+		}
+	}
+}
+
 type testPayload struct {
 	archive     []byte
 	assetName   string
@@ -608,7 +737,7 @@ func TestInstallBundleWindowsDoesNotRequireSystemd(t *testing.T) {
 		t.Fatalf("binary=%q err=%v", binary, err)
 	}
 	launcher, err := os.ReadFile(filepath.Join(app.binDir(), "toolsmith.cmd"))
-	if err != nil || !strings.Contains(string(launcher), "toolsmith-go.exe") {
+	if err != nil || !strings.Contains(string(launcher), "toolsmith.exe") {
 		t.Fatalf("launcher=%q err=%v", launcher, err)
 	}
 	if _, err := os.Stat(app.unitPath()); !os.IsNotExist(err) {

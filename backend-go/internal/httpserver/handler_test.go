@@ -477,7 +477,7 @@ func TestConsoleProjectDetailAPIContract(t *testing.T) {
 	if _, err := store.DB().Exec(`INSERT INTO project_todos(id,project_id,title,status,position,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, "todo-2", projectID, "Already done", "completed", 1, "2026-12-31T00:00:00Z", "2026-12-31T00:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`INSERT INTO project_activity(id,project_id,session_id,agent,action,detail,path,created_at) VALUES(?,?,?,?,?,?,?,?)`, "activity-1", projectID, "session-1", "agent-a", "edit", "updated handler", "backend-go/main.go", "2027-01-01T00:00:00Z"); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO project_activity(id,project_id,session_id,agent,action,detail,path,created_at) VALUES(?,?,?,?,?,?,?,?)`, "activity-1", projectID, "session-1", "toolsmith-go", "edit", "updated handler", "backend-go/main.go", "2027-01-01T00:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
 	handler := NewHandlerWithStore(t.TempDir(), store, events.New())
@@ -528,6 +528,7 @@ func TestConsoleProjectDetailAPIContract(t *testing.T) {
 			ID        string `json:"id"`
 			ProjectID string `json:"projectId"`
 			SessionID string `json:"sessionId"`
+			Agent     string `json:"agent"`
 			Path      string `json:"path"`
 		} `json:"activity"`
 	}
@@ -546,8 +547,12 @@ func TestConsoleProjectDetailAPIContract(t *testing.T) {
 	if len(body.Todos) != 2 || body.Todos[0].ID != "todo-2" || body.Todos[1].ProjectID != projectID || body.Todos[1].Status != "in_progress" || body.Todos[1].Position != 2 {
 		t.Fatalf("todos mismatch: %+v", body.Todos)
 	}
-	if len(body.Activity) != 1 || body.Activity[0].ProjectID != projectID || body.Activity[0].SessionID != "session-1" || body.Activity[0].Path != "backend-go/main.go" {
+	if len(body.Activity) != 1 || body.Activity[0].ProjectID != projectID || body.Activity[0].SessionID != "session-1" || body.Activity[0].Agent != "toolsmith" || body.Activity[0].Path != "backend-go/main.go" {
 		t.Fatalf("activity mismatch: %+v", body.Activity)
+	}
+	activityResponse := request(http.MethodGet, "/api/projects/"+projectID+"/activity", "console-instance-token")
+	if activityResponse.Code != http.StatusOK || !strings.Contains(activityResponse.Body.String(), `"agent":"toolsmith"`) || strings.Contains(activityResponse.Body.String(), `"agent":"toolsmith-go"`) {
+		t.Fatalf("activity presentation status=%d body=%s", activityResponse.Code, activityResponse.Body.String())
 	}
 	if got := request(http.MethodGet, "/api/projects/"+projectID, "").Code; got != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated status=%d", got)

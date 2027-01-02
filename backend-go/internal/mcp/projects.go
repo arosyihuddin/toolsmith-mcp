@@ -46,6 +46,18 @@ func projectToolDefinitions() []Tool {
 	}
 }
 
+const (
+	internalAgentID = "toolsmith-go"
+	displayAgentID  = "toolsmith"
+)
+
+func displayAgent(agent string) string {
+	if agent == internalAgentID {
+		return displayAgentID
+	}
+	return agent
+}
+
 func newID() string      { return uuid.NewString() }
 func projectNow() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 func ensureProject(ctx context.Context, db *sql.DB, path, agent string) (string, string, error) {
@@ -133,7 +145,7 @@ func projectTool(ctx context.Context, c ToolConfig, args map[string]any) (any, e
 	if c.DB == nil {
 		return nil, fmt.Errorf("project storage unavailable")
 	}
-	agent := "toolsmith-go"
+	agent := internalAgentID
 	name := args["__tool"].(string)
 	if name == "project_list" {
 		rows, err := c.DB.QueryContext(ctx, "SELECT id,name,root FROM projects ORDER BY name COLLATE NOCASE")
@@ -208,7 +220,7 @@ func projectTool(ctx context.Context, c ToolConfig, args map[string]any) (any, e
 			return nil, e
 		}
 		projectActivity(ctx, c.DB, id, agent, "project_summary", action)
-		return map[string]any{"project": map[string]string{"id": id, "name": projectName}, "summaryLength": len(summary), "updatedBy": agent}, nil
+		return map[string]any{"project": map[string]string{"id": id, "name": projectName}, "summaryLength": len(summary), "updatedBy": displayAgent(agent)}, nil
 	case "project_todo":
 		return projectTodo(ctx, c.DB, c.Brain, id, projectName, agent, args)
 	case "project_handoff":
@@ -404,7 +416,7 @@ func projectTodo(ctx context.Context, db *sql.DB, recorder ProjectChangeRecorder
 		if e = rows.Scan(&i, &t, &s, &u); e != nil {
 			return nil, e
 		}
-		items = append(items, map[string]string{"id": i, "title": t, "status": s, "updatedBy": u})
+		items = append(items, map[string]string{"id": i, "title": t, "status": s, "updatedBy": displayAgent(u)})
 	}
 	projectActivity(ctx, db, id, agent, "project_todo", action)
 	return map[string]any{"project": name, "items": items}, rows.Err()
@@ -426,7 +438,7 @@ func projectContext(ctx context.Context, db *sql.DB, id, name, path string) (any
 			rows.Close()
 			return nil, err
 		}
-		todos = append(todos, map[string]string{"id": i, "title": t, "status": s, "updatedBy": u})
+		todos = append(todos, map[string]string{"id": i, "title": t, "status": s, "updatedBy": displayAgent(u)})
 	}
 	rows.Close()
 	notes := []map[string]any{}
@@ -441,7 +453,7 @@ func projectContext(ctx context.Context, db *sql.DB, id, name, path string) (any
 			rows.Close()
 			return nil, err
 		}
-		notes = append(notes, map[string]any{"id": i, "kind": k, "agent": a, "summary": s, "done": json.RawMessage(d), "next": json.RawMessage(n), "files": json.RawMessage(f), "pinned": pin != 0, "createdAt": at})
+		notes = append(notes, map[string]any{"id": i, "kind": k, "agent": displayAgent(a), "summary": s, "done": json.RawMessage(d), "next": json.RawMessage(n), "files": json.RawMessage(f), "pinned": pin != 0, "createdAt": at})
 	}
 	rows.Close()
 	activity := []map[string]string{}
@@ -455,7 +467,7 @@ func projectContext(ctx context.Context, db *sql.DB, id, name, path string) (any
 			rows.Close()
 			return nil, err
 		}
-		activity = append(activity, map[string]string{"agent": a, "action": act, "detail": d, "at": at})
+		activity = append(activity, map[string]string{"agent": displayAgent(a), "action": act, "detail": d, "at": at})
 	}
 	rows.Close()
 	docs := []map[string]string{}
@@ -465,5 +477,5 @@ func projectContext(ctx context.Context, db *sql.DB, id, name, path string) (any
 			docs = append(docs, map[string]string{"name": file, "content": string(data)})
 		}
 	}
-	return map[string]any{"project": map[string]string{"id": id, "name": name, "root": root, "lastAgent": lastAgent, "lastActiveAt": lastActive}, "summary": map[string]string{"text": summary}, "repoDocs": docs, "handoffs": notes, "openTodos": todos, "recentActivity": activity}, nil
+	return map[string]any{"project": map[string]string{"id": id, "name": name, "root": root, "lastAgent": displayAgent(lastAgent), "lastActiveAt": lastActive}, "summary": map[string]string{"text": summary}, "repoDocs": docs, "handoffs": notes, "openTodos": todos, "recentActivity": activity}, nil
 }

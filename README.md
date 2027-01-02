@@ -78,7 +78,7 @@ On a first install, the CLI prints the setup URL, setup token, and MCP endpoint.
 
 On Linux, Toolsmith is now running in the background and starts again after a reboot. Everything it stores lives in `~/.toolsmith/` in your home folder.
 
-**Windows and macOS:** download and extract the matching `windows_amd64` or `darwin_amd64` / `darwin_arm64` release archive from GitHub Releases, then run `toolsmith.exe install` in PowerShell (Windows) or `./toolsmith install` in Terminal (macOS); the CLI downloads and checksum-verifies the latest stable release before installing. The installer preserves config/data and installs the binary plus UI, but does not create a background service. Start `~/.toolsmith/bin/toolsmith-go.exe` (Windows) or `~/.toolsmith/bin/toolsmith-go` (macOS) manually. On Windows, add `~/.toolsmith/bin` to your user PATH yourself if you want a short command name.
+**Windows and macOS:** download and extract the matching `windows_amd64` or `darwin_amd64` / `darwin_arm64` release archive from GitHub Releases, then run `toolsmith.exe install` in PowerShell (Windows) or `./toolsmith install` in Terminal (macOS); the CLI downloads and checksum-verifies the latest stable release before installing. The installer preserves config/data and installs the binary plus UI, but does not create a background service. Start `~/.toolsmith/bin/toolsmith.exe` (Windows) or `~/.toolsmith/bin/toolsmith` (macOS) manually. On Windows, add `~/.toolsmith/bin` to your user PATH yourself if you want a short command name.
 
 > If your shell says `toolsmith: command not found`, open a new terminal, or run the `source ...` line the installer printed. The command lives in `~/.local/bin`.
 

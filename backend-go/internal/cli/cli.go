@@ -123,12 +123,38 @@ func (a *App) binaryFileName() string {
 }
 func (a *App) installedBinaryName() string {
 	if a.opts.GOOS == "windows" {
-		return binaryName + "-go.exe"
+		return binaryName + ".exe"
 	}
-	return binaryName + "-go"
+	return binaryName
 }
+
 func (a *App) binaryPath() string { return filepath.Join(a.binDir(), a.installedBinaryName()) }
-func (a *App) unitPath() string   { return filepath.Join(a.unitDir(), serviceName) }
+
+// legacyBinaryPath identifies installations created before the user-facing
+// executable was renamed. It is read only during migration and cleanup.
+func (a *App) legacyBinaryPath() string {
+	name := binaryName + "-go"
+	if a.opts.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(a.binDir(), name)
+}
+
+// existingBinaryPath prefers the current layout but still recognizes 0.13.8.
+func (a *App) existingBinaryPath() (string, error) {
+	if _, err := os.Stat(a.binaryPath()); err == nil {
+		return a.binaryPath(), nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if _, err := os.Stat(a.legacyBinaryPath()); err == nil {
+		return a.legacyBinaryPath(), nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return "", os.ErrNotExist
+}
+func (a *App) unitPath() string { return filepath.Join(a.unitDir(), serviceName) }
 func NewHTTPClient(timeout time.Duration, goos, prefix string) *http.Client {
 	if goos != "android" || strings.TrimSpace(prefix) == "" {
 		return &http.Client{Timeout: timeout}
@@ -288,7 +314,7 @@ func (a *App) commandHelp(command string) {
 }
 
 func (a *App) help() {
-	fmt.Fprintln(a.opts.Stdout, "Toolsmith Go CLI\n\nUsage:\n  toolsmith install [VERSION]\n  toolsmith install --bundle DIRECTORY\n  toolsmith update [--nightly]\n  toolsmith rollback\n  toolsmith start | stop | restart | status | logs\n  toolsmith token [--rotate]\n  toolsmith uninstall [--purge]\n  toolsmith version\n\n`toolsmith token` shows the current API/setup token; --rotate replaces it and restarts a running service. Existing connectors must be set up again after rotation.\nInstall/update verify release assets against SHA256SUMS before replacing files. User data and config are preserved by default.")
+	fmt.Fprintln(a.opts.Stdout, "Toolsmith CLI\n\nUsage:\n  toolsmith install [VERSION]\n  toolsmith install --bundle DIRECTORY\n  toolsmith update [--nightly]\n  toolsmith rollback\n  toolsmith start | stop | restart | status | logs\n  toolsmith token [--rotate]\n  toolsmith uninstall [--purge]\n  toolsmith version\n\n`toolsmith token` shows the current API/setup token; --rotate replaces it and restarts a running service. Existing connectors must be set up again after rotation.\nInstall/update verify release assets against SHA256SUMS before replacing files. User data and config are preserved by default.")
 }
 
 func (a *App) printInitialSetup() {
@@ -379,7 +405,7 @@ func (a *App) serviceRunning() bool {
 func (a *App) version() error {
 	info, err := a.readInstalledRelease()
 	if err != nil {
-		return fmt.Errorf("Toolsmith Go (release metadata unavailable): %w", err)
+		return fmt.Errorf("Toolsmith (release metadata unavailable): %w", err)
 	}
 	fmt.Fprintf(a.opts.Stdout, "Toolsmith %s (%s)\nCommit: %s\n", info.Version, info.Ref, info.Commit)
 	return nil
@@ -422,7 +448,7 @@ func (a *App) install(ctx context.Context) error {
 // installVersion installs the requested release or replaces the current version,
 // allowing the same verified path to perform upgrades and downgrades.
 func (a *App) installVersion(ctx context.Context, tag string) error {
-	_, err := os.Stat(a.binaryPath())
+	_, err := a.existingBinaryPath()
 	installed := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -436,7 +462,7 @@ func (a *App) installRelease(ctx context.Context, tag string, replacing bool) er
 			return err
 		}
 	}
-	if _, err := os.Stat(a.binaryPath()); err == nil && !replacing {
+	if _, err := a.existingBinaryPath(); err == nil && !replacing {
 		return errors.New("Toolsmith is already installed; use: toolsmith install VERSION or toolsmith update")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -493,8 +519,10 @@ func (a *App) installBundle(directory string) error {
 			return err
 		}
 	}
-	if _, err := os.Stat(a.binaryPath()); err == nil {
+	if _, err := a.existingBinaryPath(); err == nil {
 		return errors.New("Toolsmith is already installed; use: toolsmith update")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	stage, err := filepath.Abs(directory)
 	if err != nil {
@@ -553,7 +581,7 @@ func (a *App) installBundle(directory string) error {
 }
 
 func (a *App) update(ctx context.Context, nightly bool) error {
-	if _, err := os.Stat(a.binaryPath()); err != nil {
+	if _, err := a.existingBinaryPath(); err != nil {
 		return errors.New("Toolsmith is not installed; run: toolsmith install")
 	}
 	if !nightly {
@@ -616,6 +644,10 @@ func (a *App) restartAfterRelease(info releaseInfo, verb string) error {
 		}
 		fmt.Fprintf(a.opts.Stdout, "%s Toolsmith to %s.\n", verb, info.Version)
 	} else if a.opts.GOOS == "linux" {
+		// Rewrite the unit during upgrade so legacy ExecStart paths are migrated.
+		if err := a.writeUnit(); err != nil {
+			return err
+		}
 		if err := a.systemctl("daemon-reload"); err != nil {
 			return err
 		}
@@ -861,14 +893,20 @@ func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) er
 	if err := os.Chmod(newBinary, 0o755); err != nil {
 		return err
 	}
+	currentBinary, currentErr := a.existingBinaryPath()
+	if currentErr != nil && !errors.Is(currentErr, os.ErrNotExist) {
+		return currentErr
+	}
 	if keepPrevious {
 		if _, err := os.Stat(filepath.Join(a.appDir(), "release.json")); err == nil {
 			if err := copyFileAtomic(filepath.Join(a.appDir(), "release.json.previous"), filepath.Join(a.appDir(), "release.json"), 0o600); err != nil {
 				return fmt.Errorf("preserve previous release metadata: %w", err)
 			}
 		}
-		if err := copyFileAtomic(a.binaryPath()+".previous", a.binaryPath(), 0o755); err != nil {
-			return fmt.Errorf("preserve previous binary: %w", err)
+		if currentErr == nil {
+			if err := copyFileAtomic(a.binaryPath()+".previous", currentBinary, 0o755); err != nil {
+				return fmt.Errorf("preserve previous binary: %w", err)
+			}
 		}
 		oldUI := filepath.Join(a.appDir(), "ui")
 		if _, err := os.Stat(oldUI); err == nil {
@@ -882,6 +920,12 @@ func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) er
 	}
 	if err := copyFileAtomic(a.binaryPath(), newBinary, 0o755); err != nil {
 		return fmt.Errorf("install binary: %w", err)
+	}
+	// The current binary and its rollback copy now live under the canonical
+	// name. Remove legacy paths only after both copies have succeeded.
+	if a.legacyBinaryPath() != a.binaryPath() {
+		_ = os.Remove(a.legacyBinaryPath())
+		_ = os.Remove(a.legacyBinaryPath() + ".previous")
 	}
 	bunName := "bun"
 	if a.opts.GOOS == "windows" {
@@ -946,16 +990,14 @@ func (a *App) installStage(stage string, info releaseInfo, keepPrevious bool) er
 		}
 	}
 	if a.opts.GOOS == "windows" {
-		launcher := "@echo off\r\n\"%~dp0toolsmith-go.exe\" %*\r\n"
+		launcher := "@echo off\r\n\"%~dp0toolsmith.exe\" %*\r\n"
 		return writeAtomic(filepath.Join(a.binDir(), "toolsmith.cmd"), []byte(launcher), 0o600)
 	}
-	launcher := "#!/bin/sh\nexec \"$HOME/.toolsmith/bin/toolsmith-go\" \"$@\"\n"
-	if err := writeAtomic(filepath.Join(a.binDir(), "toolsmith"), []byte(launcher), 0o755); err != nil {
-		return err
-	}
+	// The installed executable itself is named toolsmith. Expose it directly
+	// through the user's PATH; a wrapper in bin/ would overwrite the binary.
 	link := filepath.Join(a.userBinDir(), "toolsmith")
 	_ = os.Remove(link)
-	if err := os.Symlink(filepath.Join(a.binDir(), "toolsmith"), link); err != nil {
+	if err := os.Symlink(a.binaryPath(), link); err != nil {
 		return err
 	}
 	if a.isTermux() {
@@ -1198,9 +1240,21 @@ func ensureTermuxPackage(name string) error {
 }
 
 func (a *App) rollback() error {
+	current, err := a.existingBinaryPath()
+	if err != nil {
+		return errors.New("Toolsmith is not installed; run: toolsmith install")
+	}
 	previous := a.binaryPath() + ".previous"
-	if _, err := os.Stat(previous); err != nil {
-		return errors.New("no previous binary is available for rollback")
+	if _, err := os.Stat(previous); errors.Is(err, os.ErrNotExist) {
+		// A legacy installation may have a rollback copy beside toolsmith-go.
+		legacyPrevious := a.legacyBinaryPath() + ".previous"
+		if _, legacyErr := os.Stat(legacyPrevious); legacyErr == nil {
+			previous = legacyPrevious
+		} else {
+			return errors.New("no previous binary is available for rollback")
+		}
+	} else if err != nil {
+		return err
 	}
 	if a.isTermux() {
 		if err := a.termuxServiceCommand("stop"); err != nil {
@@ -1208,6 +1262,13 @@ func (a *App) rollback() error {
 		}
 	} else if a.opts.GOOS == "linux" {
 		if err := a.systemctl("stop", serviceName); err != nil {
+			return err
+		}
+	}
+	if current != a.binaryPath() {
+		// Migrate the running legacy executable into the canonical location
+		// before rollback so both current and legacy .previous files work.
+		if err := os.Rename(current, a.binaryPath()); err != nil {
 			return err
 		}
 	}
@@ -1233,12 +1294,23 @@ func (a *App) rollback() error {
 		}
 	}
 	_ = os.Remove(a.binaryPath() + ".failed")
+	_ = os.Remove(a.legacyBinaryPath())
+	_ = os.Remove(a.legacyBinaryPath() + ".previous")
 	_ = os.RemoveAll(filepath.Join(a.appDir(), "ui.failed"))
 	if a.isTermux() {
+		if err := a.configureTermuxService(); err != nil {
+			return err
+		}
 		if err := a.termuxServiceCommand("start"); err != nil {
 			return err
 		}
 	} else if a.opts.GOOS == "linux" {
+		if err := a.writeUnit(); err != nil {
+			return err
+		}
+		if err := a.systemctl("daemon-reload"); err != nil {
+			return err
+		}
 		if err := a.systemctl("start", serviceName); err != nil {
 			return err
 		}
@@ -1277,6 +1349,11 @@ func (a *App) uninstall(purge bool) error {
 		fmt.Fprintln(a.opts.Stdout, "Uninstalled Toolsmith and removed its data.")
 		return nil
 	}
+	// Remove both historical executable names even when the user keeps config/data.
+	_ = os.Remove(a.binaryPath())
+	_ = os.Remove(a.binaryPath() + ".previous")
+	_ = os.Remove(a.legacyBinaryPath())
+	_ = os.Remove(a.legacyBinaryPath() + ".previous")
 	for _, path := range []string{a.appDir(), a.binDir()} {
 		if err := os.RemoveAll(path); err != nil {
 			return err

@@ -94,7 +94,7 @@ func runServer() error {
 	defer signal.Stop(stop)
 	serverErrors := make(chan error, 1)
 	go func() {
-		log.Printf("Toolsmith Go server listening on %s", address)
+		log.Printf("%s", startupMessage(address))
 		serverErrors <- server.ListenAndServe()
 	}()
 	select {
@@ -120,4 +120,8 @@ func envOr(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func startupMessage(address string) string {
+	return "Toolsmith server listening on " + address
 }

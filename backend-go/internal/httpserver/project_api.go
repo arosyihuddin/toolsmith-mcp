@@ -30,6 +30,28 @@ type projectAPI struct {
 	bus   *events.Bus
 }
 
+func displayProjectAgent(agent string) string {
+	if agent == "toolsmith-go" {
+		return "toolsmith"
+	}
+	return agent
+}
+
+func displayNullableProjectAgent(agent sql.NullString) any {
+	if !agent.Valid {
+		return nil
+	}
+	return displayProjectAgent(agent.String)
+}
+
+func displayProjectAgentPointer(agent *string) *string {
+	if agent == nil {
+		return nil
+	}
+	display := displayProjectAgent(*agent)
+	return &display
+}
+
 func consoleActor(r *http.Request) string {
 	if r.Header.Get("X-Toolsmith-Actor") == "Toolsmith UI" {
 		return "Toolsmith UI"
@@ -196,7 +218,7 @@ func (a *projectAPI) view(r *http.Request, id string) (map[string]any, error) {
 	(SELECT count(*) FROM project_todos WHERE project_id=p.id AND status<>'completed'),
 	(SELECT count(*) FROM project_notes WHERE project_id=p.id) FROM projects p WHERE id=?`, id).
 		Scan(&name, &root, &summary, &summaryBy, &summaryAt, &lastAgent, &lastActive, &created, &updated, &todos, &notes)
-	return map[string]any{"id": id, "name": name, "root": root, "summary": summary, "summaryUpdatedBy": summaryBy, "summaryUpdatedAt": summaryAt, "lastAgent": lastAgent, "lastActiveAt": lastActive, "createdAt": created, "updatedAt": updated, "openTodos": todos, "notes": notes}, err
+	return map[string]any{"id": id, "name": name, "root": root, "summary": summary, "summaryUpdatedBy": displayProjectAgentPointer(summaryBy), "summaryUpdatedAt": summaryAt, "lastAgent": displayProjectAgentPointer(lastAgent), "lastActiveAt": lastActive, "createdAt": created, "updatedAt": updated, "openTodos": todos, "notes": notes}, err
 }
 
 // remove unregisters a project; files on disk are never touched.
@@ -250,7 +272,7 @@ func (a *projectAPI) activity(w http.ResponseWriter, r *http.Request, id string)
 			a.fail(w)
 			return
 		}
-		activity = append(activity, map[string]any{"id": aid, "projectId": id, "sessionId": session, "agent": agent, "action": action, "detail": detail, "path": path, "createdAt": created})
+		activity = append(activity, map[string]any{"id": aid, "projectId": id, "sessionId": session, "agent": displayProjectAgent(agent), "action": action, "detail": detail, "path": path, "createdAt": created})
 	}
 	if rows.Err() != nil {
 		a.fail(w)

@@ -118,6 +118,13 @@ func (m *Manager) publish(project, brain, origin, source string) {
 func (m *Manager) audit(project, action, detail string) {
 	_, _ = m.db.Exec(`INSERT INTO project_activity(id,project_id,agent,action,detail,created_at) VALUES(?,?,'Brain',?,?,?)`, uuid.NewString(), project, action, detail, time.Now().UTC().Format(time.RFC3339Nano))
 }
+func displayBrainAuthor(author string) string {
+	if author == "toolsmith-go" {
+		return "toolsmith"
+	}
+	return author
+}
+
 func digest(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 func secret() (string, error) {
 	b := make([]byte, 32)
@@ -261,7 +268,7 @@ func (m *Manager) readProject(w http.ResponseWriter, r *http.Request, project, a
 			for activityRows.Next() {
 				var agent, action, detail, path, created string
 				if activityRows.Scan(&agent, &action, &detail, &path, &created) == nil && filepath.IsAbs(path) && root != "" && !withinRoot(root, path) {
-					activity = append(activity, map[string]any{"agent": agent, "action": action, "detail": detail, "path": path, "createdAt": created})
+					activity = append(activity, map[string]any{"agent": displayBrainAuthor(agent), "action": action, "detail": detail, "path": path, "createdAt": created})
 				}
 			}
 		}
@@ -364,7 +371,7 @@ func (m *Manager) readProject(w http.ResponseWriter, r *http.Request, project, a
 			for rows.Next() {
 				var id, k, c, rev, a, at, title, status string
 				if rows.Scan(&id, &k, &c, &rev, &a, &at, &title, &status) == nil {
-					items = append(items, map[string]any{"id": id, "kind": k, "content": c, "revision": rev, "author": a, "updated": at, "title": title, "status": status})
+					items = append(items, map[string]any{"id": id, "kind": k, "content": c, "revision": rev, "author": displayBrainAuthor(a), "updated": at, "title": title, "status": status})
 				}
 			}
 			jsonResponse(w, 200, map[string]any{"items": items})
@@ -385,7 +392,7 @@ func (m *Manager) readProject(w http.ResponseWriter, r *http.Request, project, a
 			var id, k, c, rev, a, at, title, status, snippet string
 			var score float64
 			if rows.Scan(&id, &k, &c, &rev, &a, &at, &title, &status, &snippet, &score) == nil {
-				items = append(items, map[string]any{"id": id, "kind": k, "content": c, "revision": rev, "author": a, "updated": at, "title": title, "status": status, "snippet": snippet, "score": score})
+				items = append(items, map[string]any{"id": id, "kind": k, "content": c, "revision": rev, "author": displayBrainAuthor(a), "updated": at, "title": title, "status": status, "snippet": snippet, "score": score})
 			}
 		}
 		jsonResponse(w, 200, map[string]any{"items": items})

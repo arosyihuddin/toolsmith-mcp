@@ -187,7 +187,7 @@ func skillTool(ctx context.Context, c ToolConfig, name string, a map[string]any)
 			return nil, err
 		}
 	}
-	projectID, projectName, err := ensureProject(ctx, c.DB, projectPath, "toolsmith-go")
+	projectID, projectName, err := ensureProject(ctx, c.DB, projectPath, internalAgentID)
 	if err != nil {
 		return nil, err
 	}
@@ -1273,7 +1273,7 @@ func projectMemoryTool(ctx context.Context, c ToolConfig, a map[string]any) (any
 			return nil, err
 		}
 	}
-	project, _, err := ensureProject(ctx, c.DB, projectPath, "toolsmith-go")
+	project, _, err := ensureProject(ctx, c.DB, projectPath, internalAgentID)
 	if err != nil {
 		return nil, err
 	}
@@ -1299,7 +1299,7 @@ func projectMemoryTool(ctx context.Context, c ToolConfig, a map[string]any) (any
 				return nil, err
 			}
 			parts := parseMemoryGo(body)
-			items = append(items, map[string]any{"id": i, "kind": k, "title": t, "text": parts.Body, "revision": rev, "author": author, "updated": updated, "status": state})
+			items = append(items, map[string]any{"id": i, "kind": k, "title": t, "text": parts.Body, "revision": rev, "author": displayAgent(author), "updated": updated, "status": state})
 		}
 		return map[string]any{"items": items}, rows.Err()
 	}
@@ -1351,11 +1351,11 @@ func projectMemoryTool(ctx context.Context, c ToolConfig, a map[string]any) (any
 		parts := memoryPartsGo{Title: title, Status: status, SupersededBy: superseded, Body: body}
 		content := composeMemoryGo(parts)
 		id = uuidString()
-		next, err := commitBrainMemory(ctx, c.DB, c.Bus, project, kind, id, "", &content, "toolsmith-go")
+		next, err := commitBrainMemory(ctx, c.DB, c.Bus, project, kind, id, "", &content, internalAgentID)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"id": id, "kind": kind, "title": title, "status": status, "revision": next, "author": "toolsmith-go", "updated": projectNow()}, nil
+		return map[string]any{"id": id, "kind": kind, "title": title, "status": status, "revision": next, "author": displayAgent(internalAgentID), "updated": projectNow()}, nil
 	}
 	if len(id) != 36 || len(revision) != 36 {
 		return nil, fmt.Errorf("id and revision must be UUIDs")
@@ -1370,7 +1370,7 @@ func projectMemoryTool(ctx context.Context, c ToolConfig, a map[string]any) (any
 	}
 	old := parseMemoryGo(oldContent)
 	if textValue == nil && hasText {
-		next, err := commitBrainMemory(ctx, c.DB, c.Bus, project, kind, id, revision, nil, "toolsmith-go")
+		next, err := commitBrainMemory(ctx, c.DB, c.Bus, project, kind, id, revision, nil, internalAgentID)
 		if err != nil {
 			return nil, err
 		}
@@ -1423,11 +1423,11 @@ func projectMemoryTool(ctx context.Context, c ToolConfig, a map[string]any) (any
 		status = "superseded"
 	}
 	content := composeMemoryGo(memoryPartsGo{Title: title, Status: status, SupersededBy: superseded, Body: body})
-	next, err := commitBrainMemory(ctx, c.DB, c.Bus, project, kind, id, revision, &content, "toolsmith-go")
+	next, err := commitBrainMemory(ctx, c.DB, c.Bus, project, kind, id, revision, &content, internalAgentID)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"id": id, "kind": kind, "title": title, "status": status, "revision": next, "author": "toolsmith-go", "updated": projectNow()}, nil
+	return map[string]any{"id": id, "kind": kind, "title": title, "status": status, "revision": next, "author": displayAgent(internalAgentID), "updated": projectNow()}, nil
 }
 
 func globPatternMatch(pattern, path string) bool {

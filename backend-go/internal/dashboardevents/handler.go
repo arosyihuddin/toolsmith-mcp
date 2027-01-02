@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/apitoken"
 	"net/http"
 	"net/url"
 	"sort"
@@ -81,7 +82,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if h.token == "" {
+	expectedToken := apitoken.Current(h.token)
+	if expectedToken == "" {
 		http.Error(w, "API token is not configured", http.StatusServiceUnavailable)
 		return
 	}
@@ -90,7 +92,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
 		provided = parts[1]
 	}
-	if len(provided) != len(h.token) || subtle.ConstantTimeCompare([]byte(provided), []byte(h.token)) != 1 {
+	if len(provided) != len(expectedToken) || subtle.ConstantTimeCompare([]byte(provided), []byte(expectedToken)) != 1 {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -356,10 +358,11 @@ func (h *Handler) serveWatch(w http.ResponseWriter, r *http.Request) {
 }
 func (h *Handler) authorized(r *http.Request) bool {
 	parts := strings.Fields(r.Header.Get("Authorization"))
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) != len(h.token) {
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) != len(apitoken.Current(h.token)) {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(parts[1]), []byte(h.token)) == 1
+	expected := apitoken.Current(h.token)
+	return len(parts[1]) == len(expected) && subtle.ConstantTimeCompare([]byte(parts[1]), []byte(expected)) == 1
 }
 func (h *Handler) closeWatchStream(id string) {
 	h.mu.Lock()

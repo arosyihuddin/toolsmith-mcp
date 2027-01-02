@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/apitoken"
 	"io"
 	"net/http"
 	"os"
@@ -397,7 +398,7 @@ func (s *Server) authorized(r *http.Request, token string) bool {
 	if s.oauthDB != nil && s.validOAuthAccessToken(r, token) {
 		return true
 	}
-	expected := strings.TrimSpace(s.token)
+	expected := apitoken.Current(s.token)
 	if expected == "" {
 		return false
 	}

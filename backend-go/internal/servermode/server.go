@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/apitoken"
 	"io"
 	"math"
 	"net"
@@ -78,11 +79,12 @@ func New(db *sql.DB, token string) *Handler {
 	return &Handler{db: db, token: token, cache: map[string]cached{}, inFlight: map[string]bool{}}
 }
 func (h *Handler) auth(r *http.Request) bool {
-	if h.token == "" {
+	expected := apitoken.Current(h.token)
+	if expected == "" {
 		return false
 	}
 	p := strings.Fields(r.Header.Get("Authorization"))
-	return len(p) == 2 && strings.EqualFold(p[0], "Bearer") && len(p[1]) == len(h.token) && subtle.ConstantTimeCompare([]byte(p[1]), []byte(h.token)) == 1
+	return len(p) == 2 && strings.EqualFold(p[0], "Bearer") && len(p[1]) == len(expected) && subtle.ConstantTimeCompare([]byte(p[1]), []byte(expected)) == 1
 }
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !h.auth(r) {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/apitoken"
 	"net/http"
 	"os"
 	"sort"
@@ -243,7 +244,8 @@ func (m *Manager) authenticate(socket Socket, payload map[string]any) {
 	m.send(socket, map[string]any{"type": "auth_ok"})
 }
 func (m *Manager) authorized(token string, socket Socket) bool {
-	if m.token != "" && len(token) == len(m.token) && subtle.ConstantTimeCompare([]byte(token), []byte(m.token)) == 1 {
+	expected := apitoken.Current(m.token)
+	if expected != "" && len(token) == len(expected) && subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1 {
 		return true
 	}
 	if m.db == nil {

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/apitoken"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/controlplane"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/database"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/events"
@@ -34,12 +35,13 @@ func newDashboardEndpoint(store *database.Store, policy *controlplane.Manager, r
 
 func (h *dashboardEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")
-	if h.token == "" {
+	expectedToken := apitoken.Current(h.token)
+	if expectedToken == "" {
 		http.Error(w, "API token is not configured", http.StatusServiceUnavailable)
 		return
 	}
 	parts := strings.Fields(r.Header.Get("Authorization"))
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) != len(h.token) || subtle.ConstantTimeCompare([]byte(parts[1]), []byte(h.token)) != 1 {
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) != len(expectedToken) || subtle.ConstantTimeCompare([]byte(parts[1]), []byte(expectedToken)) != 1 {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}

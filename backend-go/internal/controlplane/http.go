@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/apitoken"
+
 	"io"
 	"net/http"
 	"sort"
@@ -277,12 +279,13 @@ func (a *API) validateRule(rule *Rule, names []string) error {
 	return nil
 }
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if a.token == "" {
+	expected := apitoken.Current(a.token)
+	if expected == "" {
 		http.Error(w, "API token is not configured", 503)
 		return
 	}
 	parts := strings.Fields(r.Header.Get("Authorization"))
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) != len(a.token) || subtle.ConstantTimeCompare([]byte(parts[1]), []byte(a.token)) != 1 {
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) != len(expected) || subtle.ConstantTimeCompare([]byte(parts[1]), []byte(expected)) != 1 {
 		http.Error(w, "unauthorized", 401)
 		return
 	}

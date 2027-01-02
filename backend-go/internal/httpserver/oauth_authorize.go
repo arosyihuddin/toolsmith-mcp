@@ -43,7 +43,7 @@ func (a *oauthAuthorization) serveSession(w http.ResponseWriter, r *http.Request
 		return
 	}
 	username, authenticated := a.session(r)
-	configured := strings.TrimSpace(os.Getenv("TOOLSMITH_OAUTH_USERNAME")) != "" && os.Getenv("TOOLSMITH_OAUTH_PASSWORD") != ""
+	configured := adminConfigured()
 	cookie := "toolsmith_csrf=" + csrf + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600"
 	if oauthRequestIsSecure(r) {
 		cookie += "; Secure"
@@ -142,9 +142,8 @@ func (a *oauthAuthorization) authorizeSubmit(w http.ResponseWriter, r *http.Requ
 	_, authenticated := a.session(r)
 	setCookie := ""
 	if !authenticated {
-		configuredUser, configuredPassword := os.Getenv("TOOLSMITH_OAUTH_USERNAME"), os.Getenv("TOOLSMITH_OAUTH_PASSWORD")
 		providedUser, providedPassword := r.PostForm.Get("username"), r.PostForm.Get("password")
-		if configuredUser == "" || configuredPassword == "" || !constantEqual(providedUser, configuredUser) || !constantEqual(providedPassword, configuredPassword) {
+		if !verifyAdminPassword(providedUser, providedPassword) {
 			target := *r.URL
 			query := target.Query()
 			query.Set("error", "invalid_credentials")

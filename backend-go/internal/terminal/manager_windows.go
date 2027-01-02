@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/apitoken"
 	"net/http"
 	"os"
 	"os/exec"
@@ -486,11 +487,12 @@ func (m *Manager) detach(id string, c *socket) {
 	m.mu.Unlock()
 }
 func (m *Manager) authorize(r *http.Request) bool {
-	if m.token == "" {
+	expected := apitoken.Current(m.token)
+	if expected == "" {
 		return false
 	}
 	parts := strings.Fields(r.Header.Get("Authorization"))
-	return len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") && len(parts[1]) == len(m.token) && subtle.ConstantTimeCompare([]byte(parts[1]), []byte(m.token)) == 1
+	return len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") && len(parts[1]) == len(expected) && subtle.ConstantTimeCompare([]byte(parts[1]), []byte(expected)) == 1
 }
 func (m *Manager) ServeSocket(w http.ResponseWriter, r *http.Request) {
 	if !m.authorize(r) {

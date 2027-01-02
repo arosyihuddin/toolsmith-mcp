@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/apitoken"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/brain"
 	"github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/brainwatch"
 	browserclient "github.com/arosyihuddin/toolsmith-mcp/backend-go/internal/browser"
@@ -141,6 +142,12 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 		mux.Handle("/api/workspace/", workspaceAPI)
 		mux.Handle("/api/profile", workspaceAPI)
 		oauthAuthorization := newOAuthAuthorization(store.DB(), files)
+		admin := &adminAuth{db: store.DB()}
+		// Setup/login/logout are form endpoints used by the bundled Svelte UI.
+		mux.Handle("/setup", http.HandlerFunc(admin.serveSetup))
+		mux.Handle("/admin/login", http.HandlerFunc(admin.serveLogin))
+		mux.Handle("/admin/logout", http.HandlerFunc(admin.serveLogout))
+		mux.Handle("/admin/token", http.HandlerFunc(admin.serveToken))
 		mux.Handle("/oauth/token", oauthTokenEndpoint(store.DB()))
 		mux.Handle("/oauth/register", oauthRegistrationEndpoint(store.DB()))
 		mux.Handle("/oauth/revoke", oauthRevocationEndpoint(store.DB()))
@@ -241,7 +248,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 	if dashboardEventHandler != nil {
 		dashboardEventHandler.SetSnapshot(func(ctx context.Context, topic string) (int, any, error) {
 			req := httptest.NewRequest(http.MethodGet, topic, nil).WithContext(ctx)
-			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Authorization", "Bearer "+apitoken.Current(token))
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
 			var data any
@@ -255,6 +262,7 @@ func newHandler(uiDir string, store *database.Store, bus *events.Bus) *Applicati
 }
 
 func validBearerToken(r *http.Request, token string) bool {
+	token = apitoken.Current(token)
 	if strings.TrimSpace(token) == "" {
 		return false
 	}

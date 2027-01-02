@@ -1108,3 +1108,30 @@ func TestTermuxInstallFallsBackWhenTermuxServicesUnavailable(t *testing.T) {
 		t.Fatalf("expected actionable service unavailable error, got %v", err)
 	}
 }
+
+func TestReleaseAssetHTTPClientUsesLongTimeoutWithoutChangingAPIClient(t *testing.T) {
+	base := &http.Client{Timeout: 2 * time.Minute}
+	app := New(Options{HTTPClient: base})
+	assetClient := app.releaseAssetHTTPClient()
+	if assetClient.Timeout != 15*time.Minute {
+		t.Fatalf("asset timeout = %s, want 15m", assetClient.Timeout)
+	}
+	if base.Timeout != 2*time.Minute || app.opts.HTTPClient != base {
+		t.Fatalf("release asset timeout changed the shared API client: base=%s", base.Timeout)
+	}
+}
+
+type timeoutTestError struct{}
+
+func (timeoutTestError) Error() string   { return "simulated timeout" }
+func (timeoutTestError) Timeout() bool   { return true }
+func (timeoutTestError) Temporary() bool { return true }
+
+func TestIsTimeoutError(t *testing.T) {
+	if !isTimeoutError(timeoutTestError{}) {
+		t.Fatal("expected timeout error to be recognized")
+	}
+	if isTimeoutError(errors.New("connection refused")) {
+		t.Fatal("non-timeout error was recognized as timeout")
+	}
+}

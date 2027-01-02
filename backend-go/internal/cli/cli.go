@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	defaultRepository = "arosyihuddin/toolsmith-mcp"
-	serviceName       = "toolsmith.service"
-	binaryName        = "toolsmith"
+	defaultRepository      = "arosyihuddin/toolsmith-mcp"
+	serviceName            = "toolsmith.service"
+	binaryName             = "toolsmith"
+	releaseDownloadTimeout = 15 * time.Minute
 )
 
 type release struct {
@@ -850,13 +851,27 @@ func (a *App) downloadRelease(ctx context.Context, requestedTag string) (string,
 	return payload, info, nil
 }
 
+func (a *App) releaseAssetHTTPClient() *http.Client {
+	client := *a.opts.HTTPClient
+	client.Timeout = releaseDownloadTimeout
+	return &client
+}
+
+func isTimeoutError(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 func (a *App) download(ctx context.Context, url, destination string, limit int64) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	response, err := a.opts.HTTPClient.Do(request)
+	response, err := a.releaseAssetHTTPClient().Do(request)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || isTimeoutError(err) {
+			return fmt.Errorf("download release asset timed out (limit %s); check the network and retry: %w", releaseDownloadTimeout, err)
+		}
 		return fmt.Errorf("download release asset: %w", err)
 	}
 	defer response.Body.Close()

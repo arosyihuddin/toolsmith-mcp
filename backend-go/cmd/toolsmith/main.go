@@ -37,7 +37,7 @@ func main() {
 
 func isCLICommand(command string) bool {
 	switch command {
-	case "help", "--help", "-h", "version", "install", "update", "rollback", "start", "stop", "restart", "status", "logs", "uninstall":
+	case "help", "--help", "-h", "version", "install", "update", "rollback", "start", "stop", "restart", "status", "logs", "token", "uninstall":
 		return true
 	default:
 		return false

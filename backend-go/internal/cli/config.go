@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 
@@ -73,4 +74,52 @@ func ApplyConfig(path string) error {
 	setDefault("LOG_LEVEL", config.Logging.Level)
 	setDefault("TOOLSMITH_LOG_DIR", config.Logging.Directory)
 	return nil
+}
+
+// updateAPIToken changes only security.api_token and preserves the rest of the YAML document.
+func updateAPIToken(path, token string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("parse Toolsmith config %s: %w", path, err)
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return fmt.Errorf("invalid Toolsmith config: expected a YAML mapping")
+	}
+	root := document.Content[0]
+	mappingValue := func(mapping *yaml.Node, key string) *yaml.Node {
+		for i := 0; i+1 < len(mapping.Content); i += 2 {
+			if mapping.Content[i].Value == key {
+				return mapping.Content[i+1]
+			}
+		}
+		return nil
+	}
+	security := mappingValue(root, "security")
+	if security == nil {
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "security"}, &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
+		security = root.Content[len(root.Content)-1]
+	}
+	if security.Kind != yaml.MappingNode {
+		return fmt.Errorf("invalid Toolsmith config: security must be a mapping")
+	}
+	apiToken := mappingValue(security, "api_token")
+	if apiToken == nil {
+		security.Content = append(security.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "api_token"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: token})
+	} else {
+		apiToken.Kind, apiToken.Tag, apiToken.Value, apiToken.Content = yaml.ScalarNode, "!!str", token, nil
+	}
+	var output bytes.Buffer
+	encoder := yaml.NewEncoder(&output)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(&document); err != nil {
+		return err
+	}
+	if err := encoder.Close(); err != nil {
+		return err
+	}
+	return writeAtomic(path, output.Bytes(), 0o600)
 }

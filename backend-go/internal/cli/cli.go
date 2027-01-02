@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -56,7 +57,10 @@ type Options struct {
 	Systemctl   string
 	Prefix      string
 }
-type App struct{ opts Options }
+type App struct {
+	opts       Options
+	setupToken string
+}
 
 func New(opts Options) *App {
 	if opts.UserHome == "" {
@@ -153,6 +157,14 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		a.help()
 	case "version":
 		return a.version()
+	case "token":
+		if len(args) == 1 {
+			return a.showToken()
+		}
+		if len(args) == 2 && args[1] == "--rotate" {
+			return a.rotateToken()
+		}
+		return errors.New("usage: toolsmith token [--rotate]")
 	case "install":
 		if len(args) == 3 && args[1] == "--bundle" {
 			return a.installBundle(args[2])
@@ -195,7 +207,92 @@ func (a *App) Run(ctx context.Context, args []string) error {
 }
 
 func (a *App) help() {
-	fmt.Fprintln(a.opts.Stdout, "Toolsmith Go CLI\n\nUsage:\n  toolsmith install [VERSION]\n  toolsmith install --bundle DIRECTORY\n  toolsmith update\n  toolsmith rollback\n  toolsmith start | stop | restart | status | logs\n  toolsmith uninstall [--purge]\n  toolsmith version\n\nInstall/update verify release assets against SHA256SUMS before replacing files. User data and config are preserved by default.")
+	fmt.Fprintln(a.opts.Stdout, "Toolsmith Go CLI\n\nUsage:\n  toolsmith install [VERSION]\n  toolsmith install --bundle DIRECTORY\n  toolsmith update\n  toolsmith rollback\n  toolsmith start | stop | restart | status | logs\n  toolsmith token [--rotate]\n  toolsmith uninstall [--purge]\n  toolsmith version\n\n`toolsmith token` shows the current API/setup token; --rotate replaces it and restarts a running service. Existing connectors must be set up again after rotation.\nInstall/update verify release assets against SHA256SUMS before replacing files. User data and config are preserved by default.")
+}
+
+func (a *App) printInitialSetup() {
+	if a.setupToken == "" {
+		return
+	}
+	config, err := LoadConfig(a.configFile())
+	if err != nil {
+		return
+	}
+	host := strings.TrimSpace(config.Server.Host)
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	port := config.Server.Port
+	if port < 1 || port > 65535 {
+		port = 48765
+	}
+	setupURL := "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/"
+	fmt.Fprintln(a.opts.Stdout, "\nInitial setup (save this token; it is shown only on first install):")
+	fmt.Fprintf(a.opts.Stdout, "  Console/setup URL: %s\n  Setup token: %s\n  MCP endpoint: %smcp\n", setupURL, a.setupToken, setupURL)
+}
+
+func (a *App) showToken() error {
+	config, err := LoadConfig(a.configFile())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("Toolsmith config not found; run: toolsmith install")
+		}
+		return err
+	}
+	if strings.TrimSpace(config.Security.APIToken) == "" {
+		return errors.New("API token is not configured")
+	}
+	fmt.Fprintf(a.opts.Stdout, "Current API/setup token: %s\n", config.Security.APIToken)
+	return nil
+}
+
+func (a *App) rotateToken() error {
+	if _, err := os.Stat(a.configFile()); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("Toolsmith config not found; run: toolsmith install")
+		}
+		return err
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return fmt.Errorf("generate API token: %w", err)
+	}
+	token := hex.EncodeToString(raw)
+	if err := updateAPIToken(a.configFile(), token); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.opts.Stdout, "API/setup token rotated successfully.")
+	fmt.Fprintln(a.opts.Stdout, "New API/setup token:", token)
+	fmt.Fprintln(a.opts.Stdout, "WARNING: existing connectors must be set up again with the new token.")
+	if a.serviceRunning() {
+		if a.isTermux() {
+			if err := a.termuxServiceCommand("restart"); err != nil {
+				return fmt.Errorf("token was rotated but service restart failed: %w", err)
+			}
+		} else if a.opts.GOOS == "linux" {
+			if err := a.systemctl("restart", serviceName); err != nil {
+				return fmt.Errorf("token was rotated but service restart failed: %w", err)
+			}
+		}
+		fmt.Fprintln(a.opts.Stdout, "Running Toolsmith service restarted.")
+	} else if a.opts.GOOS == "linux" || a.isTermux() {
+		fmt.Fprintln(a.opts.Stdout, "Toolsmith service is not running; start it to load the new token.")
+	} else {
+		fmt.Fprintln(a.opts.Stdout, "Restart the manually running Toolsmith process to load the new token.")
+	}
+	return nil
+}
+
+func (a *App) serviceRunning() bool {
+	if a.isTermux() {
+		status, err := a.termuxServiceStatus()
+		return err == nil && strings.Contains(status, "run:") && !strings.Contains(status, "down:")
+	}
+	if a.opts.GOOS != "linux" {
+		return false
+	}
+	cmd := exec.Command(a.opts.Systemctl, "--user", "is-active", "--quiet", serviceName)
+	return cmd.Run() == nil
 }
 
 func (a *App) version() error {
@@ -302,6 +399,7 @@ func (a *App) installRelease(ctx context.Context, tag string, replacing bool) er
 		}
 	}
 	fmt.Fprintf(a.opts.Stdout, "Installed Toolsmith %s. Config and data are in %s.\n", info.Version, a.root())
+	a.printInitialSetup()
 	if a.opts.GOOS != "linux" && !a.isTermux() {
 		fmt.Fprintf(a.opts.Stdout, "No service manager was installed; start it with %q.\n", a.binaryPath())
 	}
@@ -366,6 +464,7 @@ func (a *App) installBundle(directory string) error {
 		}
 	}
 	fmt.Fprintf(a.opts.Stdout, "Installed Toolsmith %s from verified local bundle.\n", info.Version)
+	a.printInitialSetup()
 	if a.opts.GOOS != "linux" && !a.isTermux() {
 		fmt.Fprintf(a.opts.Stdout, "No service manager was installed; start it with %q.\n", a.binaryPath())
 	}
@@ -412,25 +511,36 @@ func (a *App) ensureDirectories() error {
 			return fmt.Errorf("create %s: %w", dir, err)
 		}
 	}
-	return a.ensureConfig()
+	created, token, err := a.ensureConfig()
+	if err != nil {
+		return err
+	}
+	if created {
+		a.setupToken = token
+	}
+	return nil
 }
 
-func (a *App) ensureConfig() error {
+func (a *App) ensureConfig() (bool, string, error) {
 	if _, err := os.Stat(a.configFile()); err == nil {
-		return nil
+		return false, "", nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return false, "", err
 	}
 	token := make([]byte, 32)
 	if _, err := rand.Read(token); err != nil {
-		return err
+		return false, "", err
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
-		return err
+		return false, "", err
 	}
-	content := fmt.Sprintf("server:\n  host: 127.0.0.1\n  port: 48765\n  path: /mcp\n  transport: http\nsecurity:\n  api_token: %s\n  encryption_key: %s\noauth:\n  public_url: \"\"\n  username: toolsmith\n  password: \"\"\nlogging:\n  level: info\n", hex.EncodeToString(token), hex.EncodeToString(key))
-	return writeAtomic(a.configFile(), []byte(content), 0o600)
+	apiToken := hex.EncodeToString(token)
+	content := fmt.Sprintf("server:\n  host: 127.0.0.1\n  port: 48765\n  path: /mcp\n  transport: http\nsecurity:\n  api_token: %s\n  encryption_key: %s\noauth:\n  public_url: \"\"\n  username: toolsmith\n  password: \"\"\nlogging:\n  level: info\n", apiToken, hex.EncodeToString(key))
+	if err := writeAtomic(a.configFile(), []byte(content), 0o600); err != nil {
+		return false, "", err
+	}
+	return true, apiToken, nil
 }
 
 func (a *App) configureUserPath() error {

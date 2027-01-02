@@ -32,6 +32,102 @@ func TestNewUsesReleaseAPIURLFromEnvironment(t *testing.T) {
 	}
 }
 
+func TestInitialInstallPrintsSetupTokenOnlyWhenConfigIsCreated(t *testing.T) {
+	home := t.TempDir()
+	var stdout bytes.Buffer
+	app := New(Options{Home: filepath.Join(home, ".toolsmith"), UserHome: home, GOOS: "darwin", GOARCH: "arm64", Stdout: &stdout})
+	if err := app.ensureDirectories(); err != nil {
+		t.Fatal(err)
+	}
+	app.printInitialSetup()
+	config, err := LoadConfig(app.configFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Security.APIToken == "" || !strings.Contains(stdout.String(), config.Security.APIToken) {
+		t.Fatalf("first install did not display generated setup token")
+	}
+	for _, want := range []string{"Console/setup URL: http://127.0.0.1:48765/", "MCP endpoint: http://127.0.0.1:48765/mcp"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("first install output missing %q", want)
+		}
+	}
+	stdout.Reset()
+	second := New(Options{Home: app.root(), UserHome: home, GOOS: "darwin", GOARCH: "arm64", Stdout: &stdout})
+	if err := second.ensureDirectories(); err != nil {
+		t.Fatal(err)
+	}
+	second.printInitialSetup()
+	if strings.Contains(stdout.String(), "Setup token:") || strings.Contains(stdout.String(), config.Security.APIToken) {
+		t.Fatalf("existing config token was printed during update/reinstall")
+	}
+}
+
+func TestTokenShowAndRotatePreserveConfigAndRestartRunningService(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".toolsmith")
+	configDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "config.yml")
+	original := "server:\n  host: 127.0.0.1\n  port: 48765\nsecurity:\n  api_token: original-test-token\n  encryption_key: keep-encryption-key\noauth:\n  public_url: https://example.test\ncustom:\n  keep: true\n"
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restarts := filepath.Join(home, "restarts")
+	systemctl := filepath.Join(home, "systemctl")
+	script := "#!/bin/sh\ncase \"$*\" in\n  '--user is-active --quiet toolsmith.service') exit 0 ;;\n  '--user restart toolsmith.service') echo restarted >> '" + restarts + "'; exit 0 ;;\nesac\nexit 1\n"
+	if err := os.WriteFile(systemctl, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	app := New(Options{Home: root, UserHome: home, GOOS: "linux", GOARCH: "amd64", Systemctl: systemctl, Stdout: &stdout})
+	if err := app.Run(context.Background(), []string{"token"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "original-test-token") {
+		t.Fatal("token command did not display current token")
+	}
+	stdout.Reset()
+	if err := app.Run(context.Background(), []string{"token", "--rotate"}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Security.APIToken == "" || updated.Security.APIToken == "original-test-token" {
+		t.Fatal("token was not rotated")
+	}
+	if !strings.Contains(stdout.String(), updated.Security.APIToken) || !strings.Contains(stdout.String(), "connectors must be set up again") {
+		t.Fatal("rotation output must show the new token and connector warning")
+	}
+	if _, err := os.Stat(restarts); err != nil {
+		t.Fatal("running service was not restarted")
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"keep-encryption-key", "https://example.test", "keep: true"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("rotation lost config value %q", want)
+		}
+	}
+	info, err := os.Stat(configPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("config permissions changed: %v %v", info, err)
+	}
+}
+
+func TestTokenCommandRejectsInvalidArguments(t *testing.T) {
+	app := New(Options{Home: t.TempDir(), UserHome: t.TempDir(), GOOS: "darwin"})
+	if err := app.Run(context.Background(), []string{"token", "--bad"}); err == nil || !strings.Contains(err.Error(), "usage: toolsmith token") {
+		t.Fatalf("expected token usage error, got %v", err)
+	}
+}
+
 func TestVerifySHA256SUMS(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "asset.tar.gz")

@@ -73,11 +73,8 @@ curl -fsSL https://raw.githubusercontent.com/arosyihuddin/toolsmith-mcp/main/ins
 
 To install the latest nightly instead, use either `curl -fsSL https://raw.githubusercontent.com/arosyihuddin/toolsmith-mcp/main/install-termux.sh | bash -s -- nightly` or use `curl -fsSL https://raw.githubusercontent.com/arosyihuddin/toolsmith-mcp/main/install-termux.sh | TOOLSMITH_CHANNEL=nightly bash`. The installer installs the required Termux packages (`curl`, `tar`, `coreutils`, and `termux-services`), downloads the Android arm64 release from GitHub, verifies it against `SHA256SUMS`, and installs the verified local bundle. Toolsmith uses Termux packages for Bun and GitHub CLI when needed. The service is managed by `termux-services`; run `toolsmith status` after installation. This path has been tested with a simulated Termux environment, not on a physical Android device.
 
-When it finishes, the Linux installer prints three things you need in the next step:
+On a first install, the CLI prints the setup URL, setup token, and MCP endpoint. Save the token before closing the terminal. An update or reinstall that finds an existing config never prints its token.
 
-- the **setup address**, usually `http://127.0.0.1:48765/`;
-- a one-time **setup token**;
-- the **MCP endpoint**, usually `http://127.0.0.1:48765/mcp`.
 
 On Linux, Toolsmith is now running in the background and starts again after a reboot. Everything it stores lives in `~/.toolsmith/` in your home folder.
 
@@ -98,7 +95,7 @@ On Linux, Toolsmith is now running in the background and starts again after a re
 
 Toolsmith generates an **API token** for you. You will find it on the dashboard under **API token → Show**. Treat it like a password: anyone with the token can use your tools.
 
-Lost the setup token before finishing? Run `toolsmith setup-token` to get a new one.
+Need to retrieve the current token later? Run `toolsmith token`. To replace it, run `toolsmith token --rotate`; a running service is restarted, and existing connectors must be set up again with the new token.
 
 ### 3. Connect your AI agent
 
@@ -166,7 +163,8 @@ toolsmith install v0.13.8-nightly.9  # install an exact nightly/prerelease
 toolsmith update          # install the latest stable release
 toolsmith update --nightly  # install the latest code from main (may be unfinished)
 toolsmith version
-toolsmith setup-token     # new one-time token for the first setup
+toolsmith token            # show the current API/setup token
+toolsmith token --rotate  # replace token; existing connectors must be set up again
 toolsmith reset-password  # forgot the admin password
 toolsmith uninstall       # remove the program, keep your data
 toolsmith uninstall --purge  # remove the program and everything in ~/.toolsmith

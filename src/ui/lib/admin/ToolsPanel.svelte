@@ -33,7 +33,7 @@
     always_allow: { icon: "shieldCheck", label: "Selalu izinkan", on: "text-success", hover: "hover:text-fg" },
     require_approval: { icon: "shieldAlert", label: "Perlu persetujuan", on: "text-warning", hover: "hover:text-fg" },
     blocked: { icon: "ban", label: "Blokir", on: "text-danger", hover: "hover:text-danger" },
-    custom: { icon: "sliders", label: "Aturan kustom (diatur dari Console)", on: "text-accent", hover: "" },
+    custom: { icon: "sliders", label: "Aturan kustom (diatur dari Console)", on: "text-accent-link", hover: "" },
   };
   type BulkChoice = "always_allow" | "require_approval" | "blocked" | "default" | "mixed";
   const bulkOptions: { value: BulkChoice; label: string; description: string; icon: string; tone: string }[] = [
@@ -195,7 +195,7 @@
 <div class="space-y-4">
   <!-- Search + summary filters -->
   <div class="space-y-3">
-    <label class="flex h-10 items-center gap-2 rounded-lg border border-line-field bg-field px-3 transition focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/40">
+    <label class="flex h-10 items-center gap-2 rounded-lg border border-line-field bg-field px-3 transition focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent-link/40">
       <Icon name="search" size={15} class="text-fg-faint" />
       <input bind:value={search} type="search" placeholder="Cari nama atau deskripsi tool…" aria-label="Cari tool" class="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-fg-faint" />
     </label>
@@ -267,7 +267,7 @@
                       <span class="truncate font-mono text-sm text-fg" title={tool.name}>{tool.name}</span>
                       <span class={["inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-medium leading-none", tool.section === "read_only" ? "bg-success/10 text-success" : tool.section === "edit_delete" ? "bg-warning/10 text-warning" : "bg-surface-hover text-fg-muted"]}>{tool.section === "read_only" ? "Read-only" : tool.section === "edit_delete" ? "Edit/Delete" : "Other"}</span>
                       {#if tool.alwaysAsk}<span class="inline-flex shrink-0 items-center rounded bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning" title={ALWAYS_ASK_TITLE}>Selalu minta persetujuan</span>
-                      {:else if tool.defaultPermission && inherited}<span class="inline-flex shrink-0 items-center rounded bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent" title="Izin bawaan tool ini, berlaku selama tidak ada pengaturan khusus. Kebijakan bagian tidak menimpanya.">Bawaan</span>{/if}
+                      {:else if tool.defaultPermission && inherited}<span class="inline-flex shrink-0 items-center rounded bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent-link" title="Izin bawaan tool ini, berlaku selama tidak ada pengaturan khusus. Kebijakan bagian tidak menimpanya.">Bawaan</span>{/if}
                     </div>
                   </div>
                   {#if !inherited}

@@ -60,7 +60,7 @@
 
 <div class="relative shrink-0" bind:this={root}>
   <button type="button" aria-label={label} title={label} aria-haspopup="listbox" aria-expanded={open} {disabled}
-    class="inline-flex h-7 max-w-[11rem] items-center gap-1.5 rounded-lg border border-line-field bg-field px-2.5 text-xs text-fg transition-colors hover:border-line-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50"
+    class="inline-flex h-7 max-w-[11rem] items-center gap-1.5 rounded-lg border border-line-field bg-field px-2.5 text-xs text-fg transition-colors hover:border-line-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-link/50 disabled:opacity-50"
     onclick={toggle}>
     {#if current?.icon}<Icon name={current.icon} size={13} class={current.tone ?? "text-fg-subtle"} />{/if}
     <span class="truncate">{current?.label}</span>
@@ -78,7 +78,7 @@
             <span class="block text-sm text-fg">{option.label}</span>
             {#if option.description}<span class="mt-0.5 block text-xs leading-4 text-fg-subtle">{option.description}</span>{/if}
           </span>
-          {#if option.value === value}<Icon name="check" size={14} class="mt-0.5 text-accent" />{/if}
+          {#if option.value === value}<Icon name="check" size={14} class="mt-0.5 text-accent-link" />{/if}
         </button>
       {/each}
     </div>

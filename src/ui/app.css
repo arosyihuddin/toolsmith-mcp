@@ -1,12 +1,127 @@
-@import "@fontsource-variable/inter";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
-:root{color-scheme:light;--c-canvas:250 250 250;--c-surface:255 255 255;--c-surface-raised:255 255 255;--c-surface-hover:245 245 245;--c-surface-active:234 234 234;--c-line:229 229 229;--c-line-strong:212 212 212;--c-field:255 255 255;--c-field-line:229 229 229;--c-pop:255 255 255;--c-button:255 255 255;--c-fg:10 10 10;--c-fg-muted:64 64 64;--c-fg-subtle:115 115 115;--c-fg-faint:163 163 163;--c-accent:94 106 210;--c-accent-hover:79 91 196;--c-accent-fg:255 255 255;--c-success:45 157 107;--c-warning:197 139 12;--c-danger:217 63 63;--c-info:47 127 209}
-/* Dark: neutral greys in the style of the Claude app (page darkest, panels a step up, menus and fields lighter). */
-.dark{color-scheme:dark;--c-canvas:31 31 31;--c-surface:24 24 24;--c-surface-raised:30 30 30;--c-surface-hover:44 44 44;--c-surface-active:56 56 56;--c-line:42 42 42;--c-line-strong:62 62 62;--c-field:43 43 43;--c-field-line:43 43 43;--c-pop:46 46 46;--c-button:54 54 54;--c-fg:240 240 240;--c-fg-muted:204 204 204;--c-fg-subtle:156 156 156;--c-fg-faint:117 117 117;--c-accent:124 134 232;--c-accent-hover:140 149 238;--c-accent-fg:255 255 255;--c-success:92 186 136;--c-warning:232 190 84;--c-danger:236 104 98;--c-info:96 165 240}
-@theme inline{--color-canvas:rgb(var(--c-canvas));--color-surface:rgb(var(--c-surface));--color-surface-raised:rgb(var(--c-surface-raised));--color-surface-hover:rgb(var(--c-surface-hover));--color-surface-active:rgb(var(--c-surface-active));--color-line:rgb(var(--c-line));--color-line-strong:rgb(var(--c-line-strong));--color-line-field:rgb(var(--c-field-line));--color-field:rgb(var(--c-field));--color-pop:rgb(var(--c-pop));--color-button:rgb(var(--c-button));--color-fg:rgb(var(--c-fg));--color-fg-muted:rgb(var(--c-fg-muted));--color-fg-subtle:rgb(var(--c-fg-subtle));--color-fg-faint:rgb(var(--c-fg-faint));--color-accent:rgb(var(--c-accent));--color-accent-hover:rgb(var(--c-accent-hover));--color-accent-fg:rgb(var(--c-accent-fg));--color-success:rgb(var(--c-success));--color-warning:rgb(var(--c-warning));--color-danger:rgb(var(--c-danger));--color-info:rgb(var(--c-info))}
-/* Base element styles live in a layer so utilities (outline-none, ring-*) can override them; unlayered CSS would always win in Tailwind v4 and doubled focus outlines. */
-@layer base{*{box-sizing:border-box}html{min-width:320px;min-height:100%;font-family:"Inter Variable",Inter,ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}body{min-width:320px;min-height:100vh;margin:0;background:rgb(var(--c-canvas));color:rgb(var(--c-fg));font-size:14px}button,input{font:inherit}button{cursor:pointer}::selection{background:rgb(var(--c-accent)/.25)}:focus-visible{outline:2px solid rgb(var(--c-accent)/.55);outline-offset:2px}}
 
-.ts-pop{box-shadow:0 12px 32px rgb(0 0 0/.16),0 0 0 1px rgb(0 0 0/.04)}.dark .ts-pop{box-shadow:0 12px 32px rgb(0 0 0/.45),0 0 0 1px rgb(255 255 255/.06)}
-@keyframes ts-pop-in{from{opacity:0;transform:translateY(-2px) scale(.98)}to{opacity:1;transform:none}}.ts-pop-in{animation:ts-pop-in 120ms ease-out}
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --c-canvas: 238 239 241;
+  --c-surface: 255 255 255;
+  --c-surface-raised: 255 255 255;
+  --c-surface-hover: 244 245 248;
+  --c-surface-active: 232 235 241;
+  --c-line: 224 226 232;
+  --c-line-strong: 205 209 218;
+  --c-field: 255 255 255;
+  --c-field-line: 218 221 228;
+  --c-pop: 255 255 255;
+  --c-button: 255 255 255;
+  --c-fg: 28 28 28;
+  --c-fg-muted: 72 75 82;
+  --c-fg-subtle: 105 110 120;
+  --c-fg-faint: 139 145 155;
+  --c-accent: 40 97 244;
+  --c-accent-hover: 31 79 209;
+  --c-accent-link: 31 79 209;
+  --c-accent-fg: 255 255 255;
+  --c-success: 45 157 107;
+  --c-warning: 197 139 12;
+  --c-danger: 217 63 63;
+  --c-info: 47 127 209;
+}
+
+.dark {
+  color-scheme: dark;
+  --c-canvas: 22 22 24;
+  --c-surface: 28 28 30;
+  --c-surface-raised: 36 36 39;
+  --c-surface-hover: 47 47 52;
+  --c-surface-active: 58 58 64;
+  --c-line: 54 54 60;
+  --c-line-strong: 73 73 81;
+  --c-field: 35 35 39;
+  --c-field-line: 65 65 72;
+  --c-pop: 39 39 43;
+  --c-button: 45 45 50;
+  --c-fg: 229 229 229;
+  --c-fg-muted: 194 194 200;
+  --c-fg-subtle: 157 157 166;
+  --c-fg-faint: 121 121 132;
+  --c-accent: 40 97 244;
+  --c-accent-hover: 31 79 209;
+  --c-accent-link: 125 162 255;
+  --c-accent-fg: 255 255 255;
+  --c-success: 92 186 136;
+  --c-warning: 232 190 84;
+  --c-danger: 236 104 98;
+  --c-info: 96 165 240;
+}
+
+@theme inline {
+  --font-sans: "Geist Variable", Geist, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 18px;
+  --color-canvas: rgb(var(--c-canvas));
+  --color-surface: rgb(var(--c-surface));
+  --color-surface-raised: rgb(var(--c-surface-raised));
+  --color-surface-hover: rgb(var(--c-surface-hover));
+  --color-surface-active: rgb(var(--c-surface-active));
+  --color-line: rgb(var(--c-line));
+  --color-line-strong: rgb(var(--c-line-strong));
+  --color-line-field: rgb(var(--c-field-line));
+  --color-field: rgb(var(--c-field));
+  --color-pop: rgb(var(--c-pop));
+  --color-button: rgb(var(--c-button));
+  --color-fg: rgb(var(--c-fg));
+  --color-fg-muted: rgb(var(--c-fg-muted));
+  --color-fg-subtle: rgb(var(--c-fg-subtle));
+  --color-fg-faint: rgb(var(--c-fg-faint));
+  --color-accent: rgb(var(--c-accent));
+  --color-accent-hover: rgb(var(--c-accent-hover));
+  --color-accent-link: rgb(var(--c-accent-link));
+  --color-accent-fg: rgb(var(--c-accent-fg));
+  --color-success: rgb(var(--c-success));
+  --color-warning: rgb(var(--c-warning));
+  --color-danger: rgb(var(--c-danger));
+  --color-info: rgb(var(--c-info));
+}
+
+@layer base {
+  * { box-sizing: border-box; }
+  html {
+    min-width: 320px;
+    min-height: 100%;
+    font-family: "Geist Variable", Geist, ui-sans-serif, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    min-width: 320px;
+    min-height: 100vh;
+    margin: 0;
+    background: rgb(var(--c-canvas));
+    color: rgb(var(--c-fg));
+    font-size: 14px;
+  }
+  button, input { font: inherit; }
+  button { cursor: pointer; }
+  ::selection { background: rgb(var(--c-accent) / .25); }
+  :focus-visible { outline: 2px solid rgb(var(--c-accent-link) / .8); outline-offset: 2px; }
+}
+
+.ts-pop {
+  box-shadow: 0 12px 32px rgb(0 0 0 / .16), 0 0 0 1px rgb(0 0 0 / .04);
+}
+.dark .ts-pop {
+  box-shadow: 0 12px 32px rgb(0 0 0 / .45), 0 0 0 1px rgb(255 255 255 / .06);
+}
+@keyframes ts-pop-in {
+  from { opacity: 0; transform: translateY(-2px) scale(.98); }
+  to { opacity: 1; transform: none; }
+}
+.ts-pop-in { animation: ts-pop-in 120ms ease-out; }

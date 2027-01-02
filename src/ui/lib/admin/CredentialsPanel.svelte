@@ -108,7 +108,7 @@
     }
   }
 
-  const inputClass = "h-10 w-full rounded-lg border border-line-field bg-field px-3 text-sm outline-none transition placeholder:text-fg-faint hover:border-line-strong focus-visible:border-accent/60 focus-visible:ring-1 focus-visible:ring-accent/40 sm:h-9";
+  const inputClass = "h-10 w-full rounded-lg border border-line-field bg-field px-3 text-sm outline-none transition placeholder:text-fg-faint hover:border-line-strong focus-visible:border-accent/60 focus-visible:ring-1 focus-visible:ring-accent-link/40 sm:h-9";
   // Close only when the press started on the backdrop too, so dragging a
   // text selection out of an input does not close the form.
   let pressedBackdrop = false;
@@ -122,7 +122,7 @@
 <div class="space-y-4">
   <div class="grid gap-2 sm:grid-cols-3">
     {#each [["lock", "Password disimpan terenkripsi dan tidak bisa dibaca kembali, termasuk dari sini."], ["globe", "Hanya diisi di domain yang kamu izinkan, lewat HTTPS, dan ke kolom password."], ["shield", "AI menyebut nama akun ke browser_fill_credential; extension yang mengetik."]] as [icon, text] (icon)}
-      <div class="flex items-start gap-2 rounded-lg border border-line bg-surface-raised p-3 text-xs text-fg-subtle"><Icon name={icon} size={15} class="mt-px text-accent" /><span>{text}</span></div>
+      <div class="flex items-start gap-2 rounded-lg border border-line bg-surface-raised p-3 text-xs text-fg-subtle"><Icon name={icon} size={15} class="mt-px text-accent-link" /><span>{text}</span></div>
     {/each}
   </div>
 

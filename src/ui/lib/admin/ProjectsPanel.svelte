@@ -183,7 +183,7 @@
                 <span class="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-surface-hover text-fg-subtle"><Icon name="folder" /></span>
                 <span class="min-w-0 flex-1">
                   <span class="flex flex-wrap items-center gap-2"><span class="text-sm font-medium">{project.name}</span>
-                    {#if project.openTodos}<span class="rounded bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent">{project.openTodos} todo</span>{/if}</span>
+                    {#if project.openTodos}<span class="rounded bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent-link">{project.openTodos} todo</span>{/if}</span>
                   <span class="block truncate font-mono text-[11px] text-fg-faint">{project.root}</span>
                   {#if project.lastAgent}<span class="mt-0.5 block text-xs text-fg-subtle">{project.lastAgent} · {project.lastActiveAt ? timeAgo(project.lastActiveAt, now) : ""}</span>{/if}
                 </span>
@@ -263,7 +263,7 @@
               {#each memory as item (item.id)}
                 <li class="group px-4 py-3">
                   <div class="flex flex-wrap items-center gap-2 text-xs">
-                    <span class={["rounded px-1.5 py-0.5 text-[10px] font-medium", item.kind === "decision" ? "bg-accent/10 text-accent" : "bg-info/10 text-info"]}>{kindLabel[item.kind]}</span>
+                    <span class={["rounded px-1.5 py-0.5 text-[10px] font-medium", item.kind === "decision" ? "bg-accent/10 text-accent-link" : "bg-info/10 text-info"]}>{kindLabel[item.kind]}</span>
                     <span class="text-fg-subtle">{item.author}</span>
                     <span class="text-fg-faint">{timeAgo(item.updated, now)}</span>
                     {#if editing !== item.id}
@@ -327,7 +327,7 @@
                 <div class="flex flex-wrap items-center gap-2 text-xs">
                   <span class="font-medium text-fg">{note.agent}</span>
                   {#if note.kind === "auto"}<span class="rounded bg-surface-active px-1.5 py-0.5 text-[10px] text-fg-subtle">Otomatis</span>{/if}
-                  {#if note.pinned}<span class="rounded bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent">Disematkan</span>{/if}
+                  {#if note.pinned}<span class="rounded bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent-link">Disematkan</span>{/if}
                   <span class="text-fg-faint">{timeAgo(note.createdAt, now)}</span>
                 </div>
                 <p class="mt-1 whitespace-pre-wrap text-sm text-fg-muted">{note.summary}</p>

@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/arosyihuddin/toolsmith-mcp/releases/latest"><img src="https://img.shields.io/github/v/release/arosyihuddin/toolsmith-mcp?label=release" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2861f4" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/platform-Linux-informational" alt="Platform: Linux">
 </p>
 
